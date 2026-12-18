@@ -184,8 +184,10 @@ def create_app(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=str(exc),
             ) from exc
+        # Stay on the model library; the new row appears there (download starts
+        # in the background). Do not open the detail page.
         return RedirectResponse(
-            url=f"/models/{normalized}",
+            url="/",
             status_code=status.HTTP_303_SEE_OTHER,
         )
 

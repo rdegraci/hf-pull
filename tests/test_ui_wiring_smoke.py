@@ -114,7 +114,7 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
             follow_redirects=False,
         )
         assert created.status_code == 303
-        assert created.headers["location"] == "/models/org/smoke"
+        assert created.headers["location"] == "/"
         assert store.has_model("org/smoke")
 
         detail = client.get("/models/org/smoke")
