@@ -281,6 +281,58 @@ def test_rejects_digest_io_error_without_raising(
     )
 
 
+def test_rejects_when_file_swapped_between_size_and_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Size and digest must come from one stream — mid-verify swap fails.
+
+    A correctly sized original can pass a separate size check, then a
+    differently sized replacement with the expected digest can pass a
+    later hash read. Require both checks from the same open so that
+    swap is rejected (neither version meets both requirements).
+    """
+    original = b"correct-size-wrong-hash!!"  # length used as expected_size
+    replacement = b"digest-match-but-different-len"
+    assert len(original) != len(replacement)
+
+    path = tmp_path / "swap.bin"
+    path.write_bytes(original)
+    digest = _sha256_digest(replacement)
+    expected_size = len(original)
+    target = path.resolve()
+    real_open = Path.open
+
+    def open_after_swap(self: Path, *args: object, **kwargs: object) -> object:
+        mode = args[0] if args else kwargs.get("mode", "r")
+        # Only swap on the digest read open — not on our own rewrite.
+        if self.resolve() == target and mode == "rb":
+            # Replace after any prior size/stat check would have seen original.
+            with real_open(path, "wb") as out:
+                out.write(replacement)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_swap)
+
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=expected_size, digest=digest
+        )
+        is False
+    )
+    # Reset to original so verify_file sees the same swap-on-open race.
+    with real_open(path, "wb") as out:
+        out.write(original)
+    assert (
+        verify_file(
+            path=path,
+            expected_size=expected_size,
+            digest=digest,
+            hash_verify=True,
+        )
+        is False
+    )
+
+
 def test_zero_byte_file_with_matching_empty_digest(tmp_path: Path) -> None:
     path = tmp_path / "empty-digest.bin"
     path.write_bytes(b"")

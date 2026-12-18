@@ -20,8 +20,11 @@ def _parse_digest(digest: str) -> tuple[str, str] | None:
     return match.group(1).lower(), match.group(2).lower()
 
 
-def _stream_hexdigest(path: Path, algorithm: str) -> str | None:
-    """Stream ``path`` through a hashlib algorithm; return lowercase hex or None.
+def _stream_size_and_hexdigest(path: Path, algorithm: str) -> tuple[int, str] | None:
+    """Stream ``path`` once; return ``(byte_count, hexdigest)`` or None.
+
+    Size and digest must come from the same open handle so a mid-verify
+    replacement cannot satisfy each check with a different file version.
 
     Variable-length (XOF) algorithms such as SHAKE require an explicit
     ``hexdigest(length)`` and are rejected unless explicitly supported.
@@ -35,15 +38,17 @@ def _stream_hexdigest(path: Path, algorithm: str) -> str | None:
         return None
     # Match size-check behavior: I/O failures reject the file, not raise.
     try:
+        total = 0
         with path.open("rb") as handle:
             while True:
                 chunk = handle.read(_DIGEST_CHUNK_BYTES)
                 if not chunk:
                     break
+                total += len(chunk)
                 hasher.update(chunk)
     except OSError:
         return None
-    return hasher.hexdigest().lower()
+    return total, hasher.hexdigest().lower()
 
 
 class Verification:
@@ -67,25 +72,22 @@ class Verification:
         if not path.is_file():
             return False
 
-        try:
-            actual_size = path.stat().st_size
-        except OSError:
-            return False
-
-        if actual_size != expected_size:
-            return False
-
         # None means "no digest available"; "" and other strings must be checked
         # when hash_verify is on (empty/malformed strings fail via _parse_digest).
         if not self.hash_verify or digest is None:
-            return True
+            try:
+                actual_size = path.stat().st_size
+            except OSError:
+                return False
+            return actual_size == expected_size
 
         parsed = _parse_digest(digest)
         if parsed is None:
             return False
 
         algorithm, expected_hex = parsed
-        actual_hex = _stream_hexdigest(path, algorithm)
-        if actual_hex is None:
+        streamed = _stream_size_and_hexdigest(path, algorithm)
+        if streamed is None:
             return False
-        return actual_hex == expected_hex
+        actual_size, actual_hex = streamed
+        return actual_size == expected_size and actual_hex == expected_hex
