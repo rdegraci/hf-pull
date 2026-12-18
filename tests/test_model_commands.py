@@ -66,6 +66,91 @@ def test_create_persists_row_before_background_download(tmp_path: Path) -> None:
     _wait_until(lambda: not claims.is_busy("org/model-a"))
 
 
+def test_create_passes_inventory_and_reconcile_into_download(
+    tmp_path: Path,
+) -> None:
+    """Create must wire Hub inventory/reconcile so the default runner can work."""
+    store = DownloadStore(tmp_path / "downloads")
+    claims = TransferClaims()
+    seen: dict[str, Any] = {}
+
+    def run_download(repo_id: str, **kwargs: Any) -> None:
+        del repo_id
+        seen["inventory"] = kwargs.get("inventory")
+        seen["reconcile"] = kwargs.get("reconcile")
+        seen["build_queue"] = kwargs.get("build_queue")
+
+    create_model(
+        "org/wired",
+        store=store,
+        run_download=run_download,
+        claims=claims,
+        background=False,
+    )
+
+    assert callable(seen.get("inventory"))
+    assert callable(seen.get("reconcile"))
+    assert callable(seen.get("build_queue"))
+
+
+def test_create_default_runner_shows_active_until_done(tmp_path: Path) -> None:
+    from hf_pull.application.list_models import list_models
+    from hf_pull.application.run_model_download import (
+        is_download_active,
+        reset_download_states,
+    )
+    from hf_pull.domain.file_status import FileStatus as FS
+    from hf_pull.domain.work_item import WorkItem
+
+    reset_download_states()
+    store = DownloadStore(tmp_path / "downloads")
+    claims = TransferClaims()
+    gate = threading.Event()
+    started = threading.Event()
+
+    def inventory(repo_id: str, **kwargs: Any) -> list[RepoFile]:
+        del repo_id, kwargs
+        return [RepoFile(path="a.bin", expected_size=4)]
+
+    def reconcile(repo_id: str, hub_files: list[Any], **kwargs: Any) -> list[WorkItem]:
+        del repo_id, kwargs
+        return [
+            WorkItem(file=hub_files[0], status=FS.MISSING, local_size=0),
+        ]
+
+    def transfer_one_file(**kwargs: Any) -> Path:
+        started.set()
+        assert gate.wait(timeout=2.0)
+        destination = Path(kwargs["destination"])
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"abcd")
+        return destination
+
+    create_model(
+        "org/active",
+        store=store,
+        claims=claims,
+        inventory=inventory,
+        reconcile=reconcile,
+        background=True,
+        transfer=transfer_one_file,
+        verify=lambda **kwargs: True,
+        publish=lambda staged, final: Path(staged).replace(Path(final)),
+    )
+
+    _wait_until(started.is_set)
+    assert claims.is_busy("org/active")
+    assert is_download_active("org/active")
+    rows = list_models(store=store, claims=claims)
+    assert rows[0]["active"] is True
+    assert rows[0]["size_label"].endswith(" downloading")
+
+    gate.set()
+    _wait_until(lambda: not claims.is_busy("org/active"))
+    assert is_download_active("org/active") is False
+    reset_download_states()
+
+
 def test_update_fresh_service_instance_fetches_only_gaps(tmp_path: Path) -> None:
     dest = tmp_path / "downloads"
     store = DownloadStore(dest)

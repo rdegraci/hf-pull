@@ -5,11 +5,21 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable
 
+from hf_pull.application.build_work_queue import (
+    build_work_queue as default_build_work_queue,
+)
+from hf_pull.application.inventory_repo import (
+    inventory_repo as default_inventory_repo,
+)
+from hf_pull.application.reconcile_model import (
+    reconcile_model as default_reconcile_model,
+)
 from hf_pull.application.run_model_download import (
     run_model_download as default_run_model_download,
 )
 from hf_pull.application.transfer_claims import TransferClaims
 from hf_pull.domain.model_repo import ModelRepo
+from hf_pull.domain.work_item import WorkItem
 
 _DEFAULT_CLAIMS = TransferClaims()
 
@@ -23,6 +33,9 @@ def create_model(
     repo_id: str,
     *,
     store: Any,
+    inventory: Callable[..., list[Any]] | None = None,
+    reconcile: Callable[..., list[WorkItem]] | None = None,
+    build_queue: Callable[..., list[WorkItem]] | None = None,
     run_download: Callable[..., None] | None = None,
     claims: TransferClaims | None = None,
     background: bool = True,
@@ -37,7 +50,8 @@ def create_model(
     download work so a restart can see the row and resume via update_model.
     ``store`` must provide ``ensure_model(repo_id)`` (DownloadStore). Download
     work goes through ``run_download`` (defaults to :func:`run_model_download`)
-    under that claim; the claim is released if persistence fails.
+    under that claim with default Hub inventory/reconcile when not injected;
+    the claim is released if persistence fails or when the download finishes.
     """
     if store is None:
         raise TypeError("store is required")
@@ -47,6 +61,9 @@ def create_model(
         raise ValueError("repo_id must be a non-empty string")
 
     coordinator = claims if claims is not None else _DEFAULT_CLAIMS
+    inventory_fn = inventory if inventory is not None else default_inventory_repo
+    reconcile_fn = reconcile if reconcile is not None else default_reconcile_model
+    queue_fn = build_queue if build_queue is not None else default_build_work_queue
     download_fn = (
         run_download if run_download is not None else default_run_model_download
     )
@@ -61,14 +78,20 @@ def create_model(
         coordinator.release(normalized)
         raise
 
+    def _run() -> None:
+        try:
+            download_fn(
+                repo.repo_id,
+                store=store,
+                inventory=inventory_fn,
+                reconcile=reconcile_fn,
+                build_queue=queue_fn,
+                **kwargs,
+            )
+        finally:
+            coordinator.release(repo.repo_id)
+
     if background:
-
-        def _run() -> None:
-            try:
-                download_fn(repo.repo_id, store=store, **kwargs)
-            finally:
-                coordinator.release(repo.repo_id)
-
         try:
             thread = threading.Thread(
                 target=_run,
@@ -80,9 +103,6 @@ def create_model(
             coordinator.release(repo.repo_id)
             raise
     else:
-        try:
-            download_fn(repo.repo_id, store=store, **kwargs)
-        finally:
-            coordinator.release(repo.repo_id)
+        _run()
 
     return repo
