@@ -14,13 +14,18 @@ Method
 Continuation
   When a staged ``*.part`` already has ``N`` bytes, the next attempt requests
   ``Range: bytes=N-``. A ``206 Partial Content`` body is appended to the
-  staged file. A successful transfer renames the staged file onto
-  ``destination``.
+  staged file only after the final response ``Content-Range`` is validated
+  against the requested offset, the received body length, and the object
+  size (range must reach the end of the object). A successful transfer
+  renames the staged file onto ``destination``.
 
 Ignored / invalid range
   If a resume request receives ``200 OK`` (server ignored ``Range``), the
   full response body replaces the staged file — it is never appended onto
-  the partial. Other unexpected statuses abort without appending.
+  the partial. Missing, unparseable, or inconsistent ``Content-Range``
+  metadata (wrong start, body length mismatch, or range that does not
+  reach the object end) aborts without appending. Other unexpected
+  statuses also abort without appending.
 
 Unavailable curl
   Missing ``curl`` raises :class:`CurlUnavailableError` before any network
@@ -38,6 +43,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -51,6 +57,10 @@ TRANSFER_PATH = "curl-range"
 
 _STAGED_SUFFIX = ".part"
 _WRITE_OUT = "%{http_code}"
+_CONTENT_RANGE_RE = re.compile(
+    r"bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$",
+    re.IGNORECASE,
+)
 
 
 class LargeFileTransferError(Exception):
@@ -218,7 +228,7 @@ class LargeFileTransfer:
     ) -> int:
         """Resume from ``offset``.
 
-        ``206`` → append range body to staged.
+        ``206`` → validate ``Content-Range``, then append range body to staged.
         ``200`` → replace staged with full body (range ignored; never append).
         Anything else → error; staged left unchanged.
         """
@@ -230,12 +240,23 @@ class LargeFileTransfer:
         ) as tmp:
             chunk_path = Path(tmp.name)
 
+        header_path: Path | None = None
         try:
+            with tempfile.NamedTemporaryFile(
+                prefix="hf-pull-hdr-",
+                suffix=".hdr",
+                dir=str(staged.parent),
+                delete=False,
+            ) as hdr:
+                header_path = Path(hdr.name)
+
             argv = self._base_argv(curl)
             argv.extend(
                 [
                     "--range",
                     f"{offset}-",
+                    "--dump-header",
+                    str(header_path),
                     "--output",
                     str(chunk_path),
                     url,
@@ -244,6 +265,11 @@ class LargeFileTransfer:
             http_code = self._run_curl(argv, token=token, url=url)
 
             if http_code == 206:
+                self._validate_partial_content(
+                    dump_path=header_path,
+                    offset=offset,
+                    body_path=chunk_path,
+                )
                 self._append_chunk(staged, chunk_path)
                 return 206
             if http_code == 200:
@@ -262,6 +288,8 @@ class LargeFileTransfer:
             )
         finally:
             self._unlink_if_exists(chunk_path)
+            if header_path is not None:
+                self._unlink_if_exists(header_path)
 
     def _base_argv(self, curl: str) -> list[str]:
         argv = [
@@ -357,6 +385,92 @@ class LargeFileTransfer:
                 continue
             redacted.append(part)
         return redacted
+
+    @staticmethod
+    def _read_final_header_block(dump_path: Path) -> str:
+        """Return the last HTTP header block from a curl ``--dump-header`` file."""
+        text = dump_path.read_bytes().decode("latin-1")
+        blocks = [part for part in re.split(r"\r?\n\r?\n", text) if part.strip()]
+        if not blocks:
+            return ""
+        return blocks[-1]
+
+    @staticmethod
+    def _header_value(block: str, name: str) -> str | None:
+        name_l = name.lower()
+        for line in block.splitlines():
+            if ":" not in line:
+                continue
+            key, _sep, value = line.partition(":")
+            if key.strip().lower() == name_l:
+                return value.strip()
+        return None
+
+    @staticmethod
+    def _parse_content_range(value: str) -> tuple[int, int, int | None]:
+        match = _CONTENT_RANGE_RE.match(value.strip())
+        if match is None:
+            raise CurlTransferError(
+                f"unparseable Content-Range {value!r}; "
+                "refusing to append to staged file"
+            )
+        start = int(match.group(1))
+        end = int(match.group(2))
+        total_s = match.group(3)
+        total = None if total_s == "*" else int(total_s)
+        return start, end, total
+
+    @classmethod
+    def _validate_partial_content(
+        cls,
+        *,
+        dump_path: Path,
+        offset: int,
+        body_path: Path,
+    ) -> None:
+        """Ensure final 206 ``Content-Range`` matches offset, body, and object end.
+
+        Rejects without appending when metadata is missing, wrong-offset,
+        inconsistent with the received body length, or does not reach the
+        end of the object.
+        """
+        block = cls._read_final_header_block(dump_path)
+        content_range = cls._header_value(block, "Content-Range")
+        if content_range is None:
+            raise CurlTransferError(
+                "HTTP 206 missing Content-Range; "
+                "refusing to append to staged file"
+            )
+
+        start, end, total = cls._parse_content_range(content_range)
+        body_len = body_path.stat().st_size if body_path.is_file() else 0
+
+        if start != offset:
+            raise CurlTransferError(
+                f"Content-Range start {start} != requested offset {offset}; "
+                "refusing to append to staged file"
+            )
+        if end < start:
+            raise CurlTransferError(
+                f"Content-Range end {end} < start {start}; "
+                "refusing to append to staged file"
+            )
+        span = end - start + 1
+        if span != body_len:
+            raise CurlTransferError(
+                f"Content-Range span {span} != received body length {body_len}; "
+                "refusing to append to staged file"
+            )
+        if total is None:
+            raise CurlTransferError(
+                "Content-Range total is unknown (*); "
+                "refusing to append to staged file"
+            )
+        if end + 1 != total:
+            raise CurlTransferError(
+                f"Content-Range end {end} does not reach object size {total}; "
+                "refusing to append to staged file"
+            )
 
     @staticmethod
     def _append_chunk(staged: Path, chunk_path: Path) -> None:

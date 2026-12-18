@@ -76,6 +76,54 @@ class _CdnHandler(BaseHTTPRequestHandler):
             if start is None or start < 0 or start > len(body):
                 self.send_error(416, "invalid range")
                 return
+
+            remaining = len(body) - start
+            mode = state.get("range_fault")
+
+            if mode == "wrong_offset":
+                # Same body length as a correct resume, but Content-Range
+                # starts at 0 so a naive append would pass a final size check
+                # while corrupting the staged prefix.
+                wrong_start = 0
+                chunk = body[wrong_start : wrong_start + remaining]
+                end = wrong_start + remaining - 1
+                self.send_response(206)
+                self.send_header(
+                    "Content-Range", f"bytes {wrong_start}-{end}/{len(body)}"
+                )
+                self.send_header("Content-Length", str(len(chunk)))
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+
+            if mode == "omit_content_range":
+                chunk = body[start:]
+                self.send_response(206)
+                self.send_header("Content-Length", str(len(chunk)))
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+
+            if mode == "inconsistent_meta":
+                # Claim a span that matches remaining bytes, but send a
+                # shorter body so metadata and body disagree.
+                chunk = body[start : start + max(remaining - 1, 0)]
+                end = len(body) - 1
+                self.send_response(206)
+                self.send_header(
+                    "Content-Range", f"bytes {start}-{end}/{len(body)}"
+                )
+                self.send_header("Content-Length", str(len(chunk)))
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+
             chunk = body[start:]
             end = len(body) - 1 if chunk else start - 1
             self.send_response(206)
@@ -134,6 +182,7 @@ def http_fixture() -> Iterator[dict[str, object]]:
         "payload": PAYLOAD,
         "ignore_range": False,
         "fail_cdn": False,
+        "range_fault": None,
         "require_auth": None,
         "hub_saw_auth": None,
         "cdn_saw_auth": None,
@@ -308,4 +357,65 @@ def test_size_mismatch_raises_after_download(
             destination=dest,
             expected_size=len(PAYLOAD) + 5,
         )
+    assert not dest.exists()
+
+
+def test_resume_rejects_wrong_offset_content_range(
+    http_fixture: dict[str, object], tmp_path: Path
+):
+    """Wrong-offset 206 with correct remaining length must not append."""
+    http_fixture["range_fault"] = "wrong_offset"
+    dest = tmp_path / "file.bin"
+    staged = LargeFileTransfer.staged_path(dest)
+    partial = PAYLOAD[:10]
+    staged.write_bytes(partial)
+
+    with pytest.raises(CurlTransferError, match="Content-Range start"):
+        LargeFileTransfer().transfer(
+            url=str(http_fixture["cdn_url"]),
+            destination=dest,
+            expected_size=len(PAYLOAD),
+        )
+
+    assert staged.read_bytes() == partial
+    assert not dest.exists()
+
+
+def test_resume_rejects_missing_content_range(
+    http_fixture: dict[str, object], tmp_path: Path
+):
+    http_fixture["range_fault"] = "omit_content_range"
+    dest = tmp_path / "file.bin"
+    staged = LargeFileTransfer.staged_path(dest)
+    partial = PAYLOAD[:10]
+    staged.write_bytes(partial)
+
+    with pytest.raises(CurlTransferError, match="missing Content-Range"):
+        LargeFileTransfer().transfer(
+            url=str(http_fixture["cdn_url"]),
+            destination=dest,
+            expected_size=len(PAYLOAD),
+        )
+
+    assert staged.read_bytes() == partial
+    assert not dest.exists()
+
+
+def test_resume_rejects_inconsistent_content_range_meta(
+    http_fixture: dict[str, object], tmp_path: Path
+):
+    http_fixture["range_fault"] = "inconsistent_meta"
+    dest = tmp_path / "file.bin"
+    staged = LargeFileTransfer.staged_path(dest)
+    partial = PAYLOAD[:10]
+    staged.write_bytes(partial)
+
+    with pytest.raises(CurlTransferError, match="span"):
+        LargeFileTransfer().transfer(
+            url=str(http_fixture["cdn_url"]),
+            destination=dest,
+            expected_size=len(PAYLOAD),
+        )
+
+    assert staged.read_bytes() == partial
     assert not dest.exists()
