@@ -21,9 +21,13 @@ from hf_pull.infrastructure.http_transfer import (
     download_one_file,
     incomplete_artifact_prefix,
     local_dir_for,
+    require_immutable_commit,
     resolve_staged_artifact,
     worker_main,
 )
+
+# Full SHA-1 used across adapter/worker tests (inventory-style pin).
+PINNED_COMMIT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 
 def test_local_dir_for_aligns_nested_paths(tmp_path: Path) -> None:
@@ -91,8 +95,64 @@ def test_resolve_staged_artifact_falls_back_to_destination(tmp_path: Path) -> No
     )
 
 
+def test_require_immutable_commit_accepts_full_sha() -> None:
+    mixed = "AbCdEf0123456789AbCdEf0123456789AbCdEf01"
+    assert require_immutable_commit(mixed) == mixed.lower()
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        None,
+        "",
+        "   ",
+        "main",
+        "master",
+        "refs/heads/main",
+        "v1.0.0",
+        "deadbeef",  # abbreviated / not 40 hex
+        "g" + ("a" * 39),  # non-hex
+        "a" * 39,
+        "a" * 41,
+    ],
+)
+def test_require_immutable_commit_rejects_omitted_or_mutable(
+    revision: str | None,
+) -> None:
+    with pytest.raises(ValueError, match="immutable commit"):
+        require_immutable_commit(revision)
+
+
 def test_worker_refuses_when_xet_not_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ENV_DISABLE_XET, raising=False)
+    code = worker_main(
+        [
+            "--repo-id",
+            "org/model",
+            "--remote-path",
+            "a.bin",
+            "--destination",
+            "/tmp/a.bin",
+            "--revision",
+            PINNED_COMMIT,
+        ]
+    )
+    assert code == 2
+
+
+def test_worker_rejects_mutable_revision_before_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Branch names must fail before any Hub client import/download."""
+    monkeypatch.setenv(ENV_DISABLE_XET, "1")
+    imported: list[str] = []
+
+    class _BoomHub:
+        def __getattr__(self, name: str) -> Any:
+            imported.append(name)
+            raise AssertionError(f"Hub client must not be used for mutable revision ({name})")
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", _BoomHub())
     code = worker_main(
         [
             "--repo-id",
@@ -105,7 +165,26 @@ def test_worker_refuses_when_xet_not_disabled(monkeypatch: pytest.MonkeyPatch) -
             "main",
         ]
     )
-    assert code == 2
+    assert code == 1
+    assert imported == []
+
+
+def test_worker_requires_revision_argument(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENV_DISABLE_XET, "1")
+    with pytest.raises(SystemExit) as excinfo:
+        worker_main(
+            [
+                "--repo-id",
+                "org/model",
+                "--remote-path",
+                "a.bin",
+                "--destination",
+                "/tmp/a.bin",
+            ]
+        )
+    assert excinfo.value.code == 2
 
 
 def test_download_one_file_requires_xet_disabled_before_hub_import(
@@ -117,17 +196,40 @@ def test_download_one_file_requires_xet_disabled_before_hub_import(
             repo_id="org/model",
             remote_path="a.bin",
             destination=tmp_path / "a.bin",
-            revision="abc123",
+            revision=PINNED_COMMIT,
         )
 
 
-def test_download_one_file_imports_hub_only_with_xet_disabled(
+def test_download_one_file_rejects_mutable_revision_before_hub(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Hub client must see HF_HUB_DISABLE_XET=1 at import time in the worker."""
+    monkeypatch.setenv(ENV_DISABLE_XET, "1")
+    imported: list[str] = []
+
+    class _BoomHub:
+        def __getattr__(self, name: str) -> Any:
+            imported.append(name)
+            raise AssertionError("Hub client must not be used for mutable revision")
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", _BoomHub())
+    with pytest.raises(ValueError, match="immutable commit"):
+        download_one_file(
+            repo_id="org/model",
+            remote_path="a.bin",
+            destination=tmp_path / "a.bin",
+            revision="main",
+        )
+    assert imported == []
+
+
+def test_download_one_file_passes_exact_commit_to_hub_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hub client must see HF_HUB_DISABLE_XET=1 and the exact pinned commit."""
     monkeypatch.setenv(ENV_DISABLE_XET, "1")
     dest = tmp_path / "shard.bin"
     seen: dict[str, Any] = {}
+    commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
     def fake_hf_hub_download(**kwargs: Any) -> str:
         seen["env"] = os.environ.get(ENV_DISABLE_XET)
@@ -143,7 +245,7 @@ def test_download_one_file_imports_hub_only_with_xet_disabled(
         repo_id="org/model",
         remote_path="shard.bin",
         destination=dest,
-        revision="rev-pinned",
+        revision=commit,
     )
 
     assert result == dest
@@ -151,7 +253,7 @@ def test_download_one_file_imports_hub_only_with_xet_disabled(
     assert seen["env"] == "1"
     assert seen["kwargs"]["repo_id"] == "org/model"
     assert seen["kwargs"]["filename"] == "shard.bin"
-    assert seen["kwargs"]["revision"] == "rev-pinned"
+    assert seen["kwargs"]["revision"] == commit
     assert seen["kwargs"]["local_dir"] == str(tmp_path)
 
 
@@ -176,7 +278,7 @@ def test_worker_main_propagates_download_failure(
             "--destination",
             str(tmp_path / "a.bin"),
             "--revision",
-            "main",
+            PINNED_COMMIT,
         ]
     )
     assert code == 1
@@ -187,6 +289,7 @@ def test_start_sets_xet_disabled_only_in_child_env(
 ) -> None:
     monkeypatch.delenv(ENV_DISABLE_XET, raising=False)
     captured: dict[str, Any] = {}
+    commit = "cccccccccccccccccccccccccccccccccccccccc"
 
     def fake_popen(cmd: list[str], **kwargs: Any) -> MagicMock:
         captured["cmd"] = cmd
@@ -207,7 +310,7 @@ def test_start_sets_xet_disabled_only_in_child_env(
         repo_id="org/model",
         remote_path="a.bin",
         destination=dest,
-        revision="deadbeef",
+        revision=commit,
         token="hf_test_token",
     )
 
@@ -221,10 +324,46 @@ def test_start_sets_xet_disabled_only_in_child_env(
     assert captured["stderr"] is not subprocess.PIPE
     assert "-m" in captured["cmd"]
     assert "hf_pull.infrastructure.http_transfer" in captured["cmd"]
-    assert captured["cmd"][captured["cmd"].index("--revision") + 1] == "deadbeef"
+    assert captured["cmd"][captured["cmd"].index("--revision") + 1] == commit
     assert isinstance(handle, HttpTransferHandle)
     assert handle.destination == dest
     assert handle.staged_path == dest
+
+
+def test_start_rejects_omitted_or_mutable_revision_before_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Adapter must not start a worker when revision is missing or mutable."""
+    spawned = {"count": 0}
+
+    def fake_popen(*args: Any, **kwargs: Any) -> MagicMock:
+        spawned["count"] += 1
+        raise AssertionError("worker must not spawn for invalid revision")
+
+    monkeypatch.setattr(http_transfer.subprocess, "Popen", fake_popen)
+    dest = tmp_path / "a.bin"
+
+    with pytest.raises(TypeError):
+        HttpTransfer().start(  # type: ignore[call-arg]
+            repo_id="org/model",
+            remote_path="a.bin",
+            destination=dest,
+        )
+    with pytest.raises(ValueError, match="immutable commit"):
+        HttpTransfer().start(
+            repo_id="org/model",
+            remote_path="a.bin",
+            destination=dest,
+            revision="main",
+        )
+    with pytest.raises(ValueError, match="immutable commit"):
+        HttpTransfer().transfer(
+            repo_id="org/model",
+            remote_path="a.bin",
+            destination=dest,
+            revision="main",
+        )
+    assert spawned["count"] == 0
 
 
 def test_transfer_raises_on_nonzero_worker_exit(
@@ -249,6 +388,7 @@ def test_transfer_raises_on_nonzero_worker_exit(
             repo_id="org/model",
             remote_path="a.bin",
             destination=tmp_path / "a.bin",
+            revision=PINNED_COMMIT,
         )
 
 
@@ -281,6 +421,7 @@ time.sleep(30)
         repo_id="org/model",
         remote_path=remote,
         destination=dest,
+        revision=PINNED_COMMIT,
     )
     try:
         deadline = time.time() + 5
@@ -321,7 +462,7 @@ Path({str(dest)!r}).write_bytes(b"complete")
         repo_id="org/model",
         remote_path="ok.bin",
         destination=dest,
-        revision="main",
+        revision=PINNED_COMMIT,
     )
     assert dest.read_bytes() == b"complete"
     assert ENV_DISABLE_XET not in os.environ
@@ -387,7 +528,7 @@ def test_transfer_completes_when_worker_floods_output(
         repo_id="org/model",
         remote_path="ok.bin",
         destination=dest,
-        revision="main",
+        revision=PINNED_COMMIT,
     )
     assert dest.read_bytes() == b"complete"
 
@@ -408,6 +549,7 @@ def test_start_poll_wait_completes_when_worker_floods_output(
         repo_id="org/model",
         remote_path="ok.bin",
         destination=dest,
+        revision=PINNED_COMMIT,
     )
     try:
         deadline = time.time() + 15
@@ -445,4 +587,5 @@ def test_transfer_preserves_stderr_diagnostics_after_flood(
             repo_id="org/model",
             remote_path="fail.bin",
             destination=dest,
+            revision=PINNED_COMMIT,
         )
