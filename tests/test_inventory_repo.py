@@ -146,6 +146,61 @@ def test_none_size_is_inventory_error() -> None:
         client.list_files("org/bad")
 
 
+def test_fractional_size_is_inventory_error_not_truncated() -> None:
+    """Fractional byte counts must not become int() truncations (1.5 → 1)."""
+    api = _api_with_tree(
+        [SimpleNamespace(path="frac.bin", size=1.5, lfs=None, type="file")]
+    )
+    client = HubClient(api=api)
+
+    with pytest.raises(InventoryError, match="non-integer size"):
+        inventory_repo("org/bad", client=client)
+
+
+def test_boolean_size_is_inventory_error() -> None:
+    """bool is a subclass of int; True/False must not become expected sizes 1/0."""
+    for bogus in (True, False):
+        api = _api_with_tree(
+            [
+                SimpleNamespace(
+                    path="bool.bin", size=bogus, lfs=None, type="file"
+                )
+            ]
+        )
+        client = HubClient(api=api)
+
+        with pytest.raises(InventoryError, match="non-integer size"):
+            inventory_repo("org/bad", client=client)
+
+
+def test_mapping_fractional_and_boolean_size_rejected() -> None:
+    """Dict tree entries follow the same strict integer-size rule."""
+    api = _api_with_tree(
+        [{"path": "m-frac.bin", "size": 2.9, "type": "file"}]
+    )
+    client = HubClient(api=api)
+    with pytest.raises(InventoryError, match="non-integer size"):
+        client.list_files("org/bad")
+
+    api = _api_with_tree(
+        [{"path": "m-bool.bin", "size": True, "type": "file"}]
+    )
+    client = HubClient(api=api)
+    with pytest.raises(InventoryError, match="non-integer size"):
+        client.list_files("org/bad")
+
+
+def test_whole_float_size_is_inventory_error() -> None:
+    """Even 1.0 must not be coerced; Hub sizes must be integer byte counts."""
+    api = _api_with_tree(
+        [SimpleNamespace(path="whole.bin", size=1.0, lfs=None, type="file")]
+    )
+    client = HubClient(api=api)
+
+    with pytest.raises(InventoryError, match="non-integer size"):
+        client.list_files("org/bad")
+
+
 def test_private_token_used_but_never_returned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
