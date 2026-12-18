@@ -13,11 +13,15 @@ from hf_pull.domain.repo_file import RepoFile
 
 _LIBRARY_FILENAME = ".hf_pull_library.json"
 _RECORD_FILENAME = ".hf_pull_record.json"
+SHA256SUMS_FILENAME = ".hf_pull_sha256sums.txt"
+_VERIFY_FILENAME = ".hf_pull_verify.json"
 # Staged downloads live under this reserved directory so a Hub file whose
 # final name ends in ``.part`` (or any other suffix) can never collide with
 # another file's staging path.
 _STAGING_DIRNAME = ".hf_pull_staging"
-_META_NAMES = frozenset({_LIBRARY_FILENAME, _RECORD_FILENAME})
+_META_NAMES = frozenset(
+    {_LIBRARY_FILENAME, _RECORD_FILENAME, SHA256SUMS_FILENAME, _VERIFY_FILENAME}
+)
 _RESERVED_PATH_PARTS = frozenset({*_META_NAMES, _STAGING_DIRNAME})
 
 
@@ -310,15 +314,20 @@ class DownloadStore:
         ``.hf_pull_staging/`` are included so partial downloads contribute to
         on-disk usage.
         """
+        return self.local_usage(repo_id)[0]
+
+    def local_usage(self, repo_id: str) -> tuple[int, int]:
+        """Return ``(bytes, file_count)`` for a model folder; see local_size."""
         root = self.model_dir(repo_id)
         if not root.is_dir() or root.is_symlink():
-            return 0
+            return 0, 0
         try:
             root_resolved = self._assert_model_dir_safe(root)
         except PathEscapeError:
-            return 0
+            return 0, 0
 
         total = 0
+        count = 0
         for dirpath, dirnames, filenames in os.walk(
             root, topdown=True, followlinks=False
         ):
@@ -343,9 +352,45 @@ class DownloadStore:
                 try:
                     if path.is_file():
                         total += path.stat().st_size
+                        count += 1
                 except OSError:
                     continue
-        return total
+        return total, count
+
+    def load_verify_record(self, repo_id: str) -> dict[str, Any]:
+        """Return the last Verify results for ``repo_id`` (empty when none)."""
+        path = self.model_dir(repo_id) / _VERIFY_FILENAME
+        if not path.is_file() or path.is_symlink():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def save_verify_record(self, repo_id: str, record: Mapping[str, Any]) -> None:
+        """Atomically persist Verify results beside the model files."""
+        root = self.model_dir(repo_id)
+        self._assert_model_dir_safe(root)
+        self._atomic_write_json(root / _VERIFY_FILENAME, dict(record))
+
+    def write_sha256sums(
+        self, repo_id: str, entries: Sequence[tuple[str, str]]
+    ) -> Path:
+        """Write ``sha256sum``-format lines (``<hex>  <path>``) for the model.
+
+        The file sits in the model folder so ``shasum -a 256 -c`` can be run
+        from there without hf-pull.
+        """
+        root = self.model_dir(repo_id)
+        self._assert_model_dir_safe(root)
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / SHA256SUMS_FILENAME
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        text = "".join(f"{hex_digest}  {rel}\n" for hex_digest, rel in entries)
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+        return path
 
     def inspect_file(self, repo_id: str, relative_path: str) -> dict[str, Any]:
         """Return presence and byte size for one repository-relative path.

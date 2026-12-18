@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from hf_pull.application.transfer_claims import OperationCancelledError
 from hf_pull.application.watch_for_hang import (
     HangWatchResult,
     watch_for_hang as default_watch_for_hang,
@@ -258,6 +259,7 @@ def transfer_one_file(
     watch = kwargs.pop("watch", None) or default_watch_for_hang
     on_progress: Callable[[int], None] | None = kwargs.pop("on_progress", None)
     size_of = kwargs.pop("size_of", None)
+    should_cancel: Callable[[], bool] | None = kwargs.pop("should_cancel", None)
 
     worker: TransferWorker | None = kwargs.pop("worker", None)
     start_worker: Callable[..., TransferWorker] | None = kwargs.pop(
@@ -305,6 +307,8 @@ def transfer_one_file(
     }
     if size_of is not None:
         watch_kwargs["size_of"] = size_of
+    if should_cancel is not None:
+        watch_kwargs["should_stop"] = should_cancel
 
     outcome: HangWatchResult = watch(
         path=progress_path,
@@ -312,6 +316,27 @@ def transfer_one_file(
         request_terminate=request_terminate,
         **watch_kwargs,
     )
+
+    if getattr(outcome, "cancelled", False):
+        exit_code = _reap_worker(
+            worker,
+            monotonic=monotonic,
+            sleep=sleep,
+            terminate_grace_seconds=terminate_grace,
+            kill_grace_seconds=kill_grace,
+        )
+        _logger.info(
+            "transfer cancelled repo=%s file=%s path=%s progress_bytes=%s "
+            "exit_code=%s",
+            repo_id,
+            relative_path,
+            transfer_path,
+            outcome.progress_bytes,
+            exit_code,
+        )
+        raise OperationCancelledError(
+            f"Download cancelled for {repo_id!r} during {relative_path!r}"
+        )
 
     if outcome.hung:
         exit_code = _reap_worker(

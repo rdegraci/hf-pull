@@ -16,7 +16,8 @@ Goals
   - File at/above threshold → stabilized Xet settings or external large-file tool (aria2c / HTTP range-request curl)
 - Transfer exactly one file at a time as an isolated process/operation
 - Hang detection: watch on-disk size growth; if no progress for a configurable interval, terminate, back off, retry (honor `download.max_retries`)
-- Verify final byte size (optional digest when available) before marking the file complete
+- Verify final byte size before marking the file complete; content hashing runs only from the Verify button (Hub SHA-256 for LFS files, Git blob hash for small files)
+- Cancel stops a running download or Verify for one model
 - Localhost web UI for a persistent model library: list, create, detail, update, delete
 - Settings page for all operator knobs (download directory, transfer, bind, HF_TOKEN)
 - Live Size column: idle shows on-disk GB; active appends ` downloading` (e.g. `115.342 GB downloading`)
@@ -52,12 +53,12 @@ Goals
 - HTTP: `create_app()` in `hf_pull/server.py` — mounts `/static`, `/vendor`; Jinja pages for UI; JSON/simple command routes for model CRUD and status as slices land
 - Operator config:
   - Secrets `.env`: `HF_TOKEN=` (https://huggingface.co/settings/tokens)
-  - Knobs `config.yaml`: `host`, `port` (3066), `download.dest_dir`, `download.max_retries`, `download.chunk_bytes`; expect later: size threshold, hang timeout, rate limit, hash-verify toggle
+  - Knobs `config.yaml`: `host`, `port` (3066), `download.dest_dir`, `download.max_retries`, `download.chunk_bytes`; expect later: size threshold, hang timeout, rate limit
 
 ## Modules / stubs
-- Infrastructure: `HubClient` (list files/sizes, resolve URLs, auth header), `HttpTransfer` (Xet-disabled Hub download), `LargeFileTransfer` (aria2c / range curl / stabilized Xet), `DownloadStore` (root + per-model folders, incomplete detection), `LaunchAgent` (existing daemon helpers), `SessionLog` (existing logging_setup)
+- Infrastructure: `HubClient` (list files/sizes, resolve URLs, auth header), `HttpTransfer` (Xet-disabled Hub download), `LargeFileTransfer` (aria2c / range curl / stabilized Xet), `DownloadStore` (root + per-model folders, incomplete detection), `LaunchAgent` (existing daemon helpers), `VolumeInfo` (network vs local file system), `SessionLog` (existing logging_setup)
 - Domain: `ModelRepo` (repo id + local folder), `RepoFile` (path, expected size, digest), `FileStatus` (complete / incomplete / missing), `WorkItem`, `PathPolicy` (threshold → HTTP vs large-file), `HangDetector` (size-growth window), `Verification` (size / optional hash)
-- Application: `inventory_repo`, `reconcile_model`, `build_work_queue`, `select_transfer_path`, `transfer_one_file`, `watch_for_hang`, `verify_file`, `run_model_download`, `create_model`, `update_model`, `delete_model`, `list_models`, `get_model_detail`, `get_settings`, `update_settings`, `list_session_logs`
+- Application: `inventory_repo`, `reconcile_model`, `build_work_queue`, `select_transfer_path`, `transfer_one_file`, `watch_for_hang`, `verify_file`, `run_model_download`, `create_model`, `update_model`, `delete_model`, `verify_model`, `verify_results`, `list_models`, `get_model_detail`, `get_settings`, `update_settings`, `list_session_logs`
 - User Interface: `ModelListPage` (table + Create form), `ModelDetailPage` (per-file path/progress/retries), `LogsPage` (session/daemon log tail), `SettingsPage` (operator knobs), `DaemonCli` (thin argparse → daemon module), `StatusPoller` (first-party JS polling backend status)
 
 ## Constraints
@@ -114,6 +115,7 @@ Application → Domain → Infrastructure.
 | WorkItem | `hf_pull/domain/work_item.py` |
 | PathPolicy | `hf_pull/domain/path_policy.py` |
 | HangDetector | `hf_pull/domain/hang_detector.py` |
+| VolumeInfo | `hf_pull/infrastructure/volume_info.py` |
 | Verification | `hf_pull/domain/verification.py` |
 | inventory_repo … get_model_detail | `hf_pull/application/<name>.py` (one module-level function each) |
 | ModelListPage | `hf_pull/web/templates/model_list.html` |
@@ -121,6 +123,7 @@ Application → Domain → Infrastructure.
 | SettingsPage | `hf_pull/web/templates/settings.html` |
 | LogsPage | `hf_pull/web/templates/logs.html` |
 | list_session_logs | `hf_pull/application/list_session_logs.py` |
+| verify_model / verify_results | `hf_pull/application/verify_model.py`, `verify_results.py` |
 | get_settings / update_settings | `hf_pull/application/get_settings.py`, `update_settings.py` |
 | DaemonCli | `hf_pull/cli.py` |
 | StatusPoller | `hf_pull/web/static/app.js` |

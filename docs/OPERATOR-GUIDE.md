@@ -55,11 +55,44 @@ Open [http://127.0.0.1:3066/settings](http://127.0.0.1:3066/settings) (or use th
 Editable knobs:
 
 - Download directory (`download.dest_dir`; empty → `<appdir>/downloads`)
-- Max retries, chunk bytes, size threshold, hang timeout, hash verify
+- Max retries, chunk bytes, size threshold, hang timeout
 - Host / port (apply on next `daemon run` / restart)
 - `HF_TOKEN` (stored in app-dir `.env`; never shown back in the page)
 
 Saving overwrites the live `config.yaml` (and updates `.env` when you set or clear the token). Process-environment `HF_TOKEN` still wins over the file when set.
+
+## Model actions
+
+Each row in the model library has these buttons:
+
+| # | Button | What it does |
+| --- | --- | --- |
+| 1 | Open | Shows the model's files, progress, and Verify results in a modal |
+| 2 | Update | Re-checks the Hub and downloads only missing, incomplete, or failed files |
+| 3 | Verify | Hashes every local file and compares it with the Hub (asks first) |
+| 4 | Cancel | Shown instead of Update / Verify / Delete while a download or Verify runs |
+| 5 | Delete | Removes the model folder after a browser confirm |
+
+Verify:
+
+- Saves the Hub's SHA-256 for every large (LFS) file to
+  `.hf_pull_sha256sums.txt` in the model folder. From that folder,
+  `shasum -a 256 -c .hf_pull_sha256sums.txt` checks the same files without
+  hf-pull.
+- Small Git files have no SHA-256 on the Hub; they are checked against their
+  Git blob hash instead.
+- Results are kept in `.hf_pull_verify.json`. Files that passed before and
+  still have the same size and modified time are skipped, so a second Verify
+  only hashes new or changed files.
+- Reads one file at a time on a network drive (AFP, SMB, NFS) and two at a
+  time on a local disk.
+- Failed files are left on disk and marked; the next Update downloads them
+  again. A daemon restart during Verify shows `verify interrupted`; finished
+  results are kept.
+
+Cancel stops a download or Verify within about a second. A cancelled
+download keeps its partial file for the next Update; a cancelled Verify keeps
+every result it already finished.
 
 ## Daemon (LaunchAgent)
 
@@ -107,6 +140,9 @@ including:
 - inventory start/complete (file count + bytes)
 - reconcile counts (complete / incomplete / missing)
 - download queue ready, each file begin/complete/fail, run inactive
+- download cancelled by operator
+- verify starting (files, files to hash, skipped, workers), each file result,
+  verify finished (counts and elapsed seconds)
 
 If a background download dies, look for `download thread failed` or
 `download queue resolution failed` in the session log / terminal.

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from hf_pull.application.verify_file import verify_file as default_verify_file
+from hf_pull.application.verify_results import failed_paths
 from hf_pull.domain.file_status import FileStatus
 from hf_pull.domain.repo_file import RepoFile
 from hf_pull.domain.work_item import WorkItem
@@ -46,7 +47,6 @@ def reconcile_model(
     *,
     store: Any,
     verify: Callable[..., bool] | None = None,
-    hash_verify: bool = False,
     **kwargs: Any,
 ) -> list[WorkItem]:
     """Compare the inventory with the local model folder and classify every
@@ -61,11 +61,13 @@ def reconcile_model(
     Verification uses ``verify`` (defaults to :func:`verify_file`). A True
     result marks the file complete so later runs skip it. Failed size or
     digest checks, and staged partials, classify as incomplete. Absent files
-    with no partial classify as missing.
+    with no partial classify as missing. Files whose last Verify failed and
+    that have not changed since classify as incomplete so Update replaces them.
     """
     del kwargs  # reserved for forward-compatible callers
     verify_fn = verify if verify is not None else default_verify_file
     model_dir = Path(store.model_dir(repo_id))
+    rejected = failed_paths(store, repo_id)
     results: list[WorkItem] = []
 
     for entry in inventory:
@@ -79,14 +81,13 @@ def reconcile_model(
         present, incomplete_artifact, local_size = _inspect_flags(info)
 
         verified = False
-        if present:
+        if present and repo_file.path not in rejected:
             local_path = model_dir / repo_file.path
             verified = bool(
                 verify_fn(
                     path=local_path,
                     expected_size=repo_file.expected_size,
                     digest=repo_file.digest,
-                    hash_verify=hash_verify,
                 )
             )
 

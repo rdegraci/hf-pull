@@ -10,7 +10,6 @@ import yaml
 from hf_pull.paths import (
     DEFAULT_CHUNK_BYTES,
     DEFAULT_HANG_TIMEOUT_SECONDS,
-    DEFAULT_HASH_VERIFY,
     DEFAULT_HOST,
     DEFAULT_MAX_RETRIES,
     DEFAULT_PORT,
@@ -91,7 +90,7 @@ def test_load_defaults_and_empty_dest_dir(tmp_path, monkeypatch):
     assert config.chunk_bytes == DEFAULT_CHUNK_BYTES
     assert config.size_threshold_bytes == DEFAULT_SIZE_THRESHOLD_BYTES
     assert config.hang_timeout_seconds == DEFAULT_HANG_TIMEOUT_SECONDS
-    assert config.hash_verify is DEFAULT_HASH_VERIFY
+    assert not hasattr(config, "hash_verify")
     assert config.hf_token is None
 
 
@@ -125,7 +124,8 @@ def test_load_custom_settings(tmp_path, monkeypatch):
     assert config.chunk_bytes == 1024
     assert config.size_threshold_bytes == 1000
     assert config.hang_timeout_seconds == 30.5
-    assert config.hash_verify is True
+    # Legacy hash_verify keys in older config files are ignored.
+    assert not hasattr(config, "hash_verify")
     assert config.hf_token == "from-file"
 
 
@@ -172,7 +172,6 @@ def test_printable_config_omits_token(tmp_path, monkeypatch):
         ({"download": {"hang_timeout_seconds": -5}}, "hang_timeout_seconds"),
         ({"download": {"hang_timeout_seconds": float("nan")}}, "hang_timeout_seconds"),
         ({"download": {"hang_timeout_seconds": float("inf")}}, "hang_timeout_seconds"),
-        ({"download": {"hash_verify": "maybe"}}, "hash_verify"),
         ({"download": "not-a-map"}, "download"),
     ],
 )
@@ -188,7 +187,6 @@ def test_invalid_settings_raise(tmp_path, monkeypatch, patch, match):
             "chunk_bytes": 8388608,
             "size_threshold_bytes": DEFAULT_SIZE_THRESHOLD_BYTES,
             "hang_timeout_seconds": 120,
-            "hash_verify": False,
         },
     }
     if "download" in patch and isinstance(patch["download"], dict):
@@ -212,4 +210,4 @@ def test_example_config_documents_new_knobs():
     assert download["chunk_bytes"] == 8388608
     assert download["size_threshold_bytes"] == DEFAULT_SIZE_THRESHOLD_BYTES
     assert download["hang_timeout_seconds"] == DEFAULT_HANG_TIMEOUT_SECONDS
-    assert download["hash_verify"] is False
+    assert "hash_verify" not in download

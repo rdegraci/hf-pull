@@ -25,6 +25,7 @@ class HangWatchResult:
     hung: bool
     progress_bytes: int
     exit_code: int | None = None
+    cancelled: bool = False
 
 
 def _read_size(path: Path) -> int:
@@ -86,6 +87,9 @@ def watch_for_hang(
         Injected clock and sleep for tests (fake clock).
     size_of:
         Optional ``(Path) -> int`` size reader for tests.
+    should_stop:
+        Optional zero-arg callable; when it returns True the watch requests
+        termination and returns a ``cancelled`` result (never a hang).
     """
     stall_interval = kwargs.pop("stall_interval_seconds", None)
     if stall_interval is None:
@@ -103,6 +107,7 @@ def watch_for_hang(
     sleep: Callable[[float], None] = kwargs.pop("sleep", time.sleep)
     poll_worker: Callable[[], int | None] | None = kwargs.pop("poll_worker", None)
     size_of: Callable[[Path], int] = kwargs.pop("size_of", _read_size)
+    should_stop: Callable[[], bool] | None = kwargs.pop("should_stop", None)
     detector_factory = kwargs.pop("detector", None)
 
     if kwargs:
@@ -127,6 +132,16 @@ def watch_for_hang(
                     on_progress=on_progress,
                     exit_code=int(exit_code),
                 )
+
+        if should_stop is not None and should_stop():
+            if request_terminate is not None:
+                request_terminate()
+            return HangWatchResult(
+                hung=False,
+                progress_bytes=progress_bytes,
+                exit_code=None,
+                cancelled=True,
+            )
 
         watch_path = _resolve_watch_path(path)
         progress_bytes = int(size_of(watch_path))

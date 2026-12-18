@@ -434,19 +434,13 @@ var document = {{
   querySelectorAll: function (sel) {{
     var out = [];
     var i;
+    var match = /^\\[([A-Za-z0-9-]+)\\]$/.exec(sel);
+    if (!match) {{
+      return out;
+    }}
     for (i = 0; i < this.elements.length; i++) {{
       var el = this.elements[i];
-      if (sel === "[data-hf-size]" && el.attrs["data-hf-size"] !== undefined) {{
-        out.push(el);
-      }} else if (
-        sel === "[data-hf-progress]" &&
-        el.attrs["data-hf-progress"] !== undefined
-      ) {{
-        out.push(el);
-      }} else if (
-        sel === "[data-hf-status-root]" &&
-        el.attrs["data-hf-status-root"] !== undefined
-      ) {{
+      if (el.attrs[match[1]] !== undefined) {{
         out.push(el);
       }}
     }}
@@ -641,3 +635,70 @@ def test_status_poller_source_never_starts_transfers():
         "method: 'POST'",
     ):
         assert banned not in js
+
+
+def test_status_poller_swaps_row_buttons_and_verify_labels_via_jsc():
+    script = r"""
+var update = __makeEl(
+  {"data-hf-show-when": "idle", "data-repo-id": "org/alpha"}, ""
+);
+update.hidden = false;
+var cancel = __makeEl(
+  {"data-hf-show-when": "download verify", "data-repo-id": "org/alpha"}, ""
+);
+cancel.hidden = true;
+var other = __makeEl(
+  {"data-hf-show-when": "idle", "data-repo-id": "org/beta"}, ""
+);
+other.hidden = false;
+var rowLabel = __makeEl({"data-hf-verify": "", "data-repo-id": "org/alpha"}, "");
+var fileLabel = __makeEl(
+  {"data-hf-verify-file": "", "data-file-path": "a.bin"}, ""
+);
+document.elements = [update, cancel, other, rowLabel, fileLabel];
+
+var poller = statusPoller({ url: "/api/status", root: document });
+poller.applyStatus({
+  models: [
+    { repo_id: "org/alpha", size_label: "1 GB", activity: "verify",
+      verify_label: "verifying 37 %" },
+    { repo_id: "org/beta", size_label: "2 GB", activity: "idle",
+      verify_label: "" }
+  ],
+  files: [{ path: "a.bin", progress_label: "100 %", verify_label: "verifying 50 %" }]
+});
+__results.busy = {
+  update: update.hidden, cancel: cancel.hidden, other: other.hidden,
+  row: rowLabel.textContent, file: fileLabel.textContent
+};
+poller.applyStatus({
+  models: [{ repo_id: "org/alpha", size_label: "1 GB", activity: "idle",
+             verify_label: "2 failed" }],
+  files: [{ path: "a.bin", progress_label: "100 %", verify_label: "failed" }]
+});
+__results.idle = {
+  update: update.hidden, cancel: cancel.hidden,
+  row: rowLabel.textContent, file: fileLabel.textContent
+};
+"""
+    payload = _run_jsc(script)
+    assert payload["busy"] == {
+        "update": True,
+        "cancel": False,
+        "other": False,
+        "row": "verifying 37 %",
+        "file": "verifying 50 %",
+    }
+    assert payload["idle"] == {
+        "update": False,
+        "cancel": True,
+        "row": "2 failed",
+        "file": "failed",
+    }
+
+
+def test_model_path_url_encodes_segments_via_jsc():
+    payload = _run_jsc(
+        r"""__results.url = modelPathUrl("org name/model#1");"""
+    )
+    assert payload["url"] == "/models/org%20name/model%231"

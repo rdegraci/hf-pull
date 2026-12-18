@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% block title %}hf-pull — Models{% endblock %}
 {% block body %}
-  {# ModelListPage: Create opens modal; Size column shows KB/MB/GB + downloading. #}
+  {# ModelListPage: Create opens modal; Size column shows KB/MB/GB + downloading
+     and the last Verify label. Row buttons swap between idle (Update, Verify,
+     Delete) and busy (Cancel) via data-hf-show-when + StatusPoller. #}
   <main
     class="container py-4"
     data-hf-status-root
@@ -41,8 +43,15 @@
               data-repo-id="{{ model.repo_id }}"
               {% if model.active %}data-hf-active="1"{% endif %}
             >{{ model.size_label }}</span>
+            <span
+              class="model-verify-label text-secondary small ms-2"
+              data-hf-verify
+              data-repo-id="{{ model.repo_id }}"
+            >{{ model.verify_label }}</span>
           </td>
           <td>
+            {% set idle = model.activity == "idle" %}
+            {% set busy = model.activity in ["download", "verify"] %}
             <div class="model-actions d-flex flex-wrap gap-2">
               <button
                 type="button"
@@ -53,6 +62,9 @@
                 class="update-model-form m-0"
                 method="post"
                 action="/models/{{ model.repo_id }}"
+                data-hf-show-when="idle"
+                data-repo-id="{{ model.repo_id }}"
+                {% if not idle %}hidden{% endif %}
               >
                 <button
                   type="submit"
@@ -61,11 +73,40 @@
                   data-hf-busy-label="Updating…"
                 >Update</button>
               </form>
+              <button
+                type="button"
+                class="btn btn-sm btn-secondary verify-model-button"
+                data-hf-verify-model="{{ model.repo_id }}"
+                data-hf-verify-files="{{ model.file_count }}"
+                data-hf-verify-size="{{ model.size_text }}"
+                data-hf-verify-estimate="{{ model.verify_estimate }}"
+                data-hf-show-when="idle"
+                data-repo-id="{{ model.repo_id }}"
+                {% if not idle %}hidden{% endif %}
+              >Verify</button>
+              <form
+                class="cancel-model-form m-0"
+                method="post"
+                action="/models/{{ model.repo_id }}"
+                data-hf-show-when="download verify"
+                data-repo-id="{{ model.repo_id }}"
+                {% if not busy %}hidden{% endif %}
+              >
+                <button
+                  type="submit"
+                  class="btn btn-sm btn-warning"
+                  name="action" value="cancel"
+                  data-hf-busy-label="Cancelling…"
+                >Cancel</button>
+              </form>
               <form
                 class="delete-model-form m-0"
                 method="post"
                 action="/models/{{ model.repo_id }}"
                 onsubmit="return confirm('Delete this model folder?');"
+                data-hf-show-when="idle"
+                data-repo-id="{{ model.repo_id }}"
+                {% if not idle %}hidden{% endif %}
               >
                 <input type="hidden" name="confirmed" value="true">
                 <button
@@ -108,6 +149,54 @@
         <div class="modal-body" id="model-detail-modal-body">
           <p class="text-secondary mb-0" data-hf-open-placeholder>Select a model to inspect.</p>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div
+    class="modal fade"
+    id="verify-model-modal"
+    tabindex="-1"
+    aria-labelledby="verify-model-modal-title"
+    aria-hidden="true"
+  >
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <form id="verify-model-form" method="post" action="/">
+          <div class="modal-header">
+            <h2 class="modal-title fs-5" id="verify-model-modal-title">Verify model</h2>
+            <button
+              type="button"
+              class="btn-close"
+              data-bs-dismiss="modal"
+              aria-label="Close"
+            ></button>
+          </div>
+          <div class="modal-body">
+            <p class="mb-2">Verify <strong data-hf-verify-repo></strong>?</p>
+            <p class="mb-2">
+              <span data-hf-verify-files-label></span> files,
+              <span data-hf-verify-size-label></span>.
+              <span data-hf-verify-estimate-label></span>.
+            </p>
+            <p class="text-secondary small mb-0">
+              Every file is read in full and compared with the hash from the Hub
+              (SHA-256 for large files, Git hash for small ones). The hashes are
+              saved to <code>.hf_pull_sha256sums.txt</code> in the model folder.
+              Files that passed before and have not changed are skipped. You can
+              cancel at any time.
+            </p>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+            <button
+              type="submit"
+              class="btn btn-primary"
+              name="action" value="verify"
+              data-hf-busy-label="Starting…"
+            >Verify</button>
+          </div>
+        </form>
       </div>
     </div>
   </div>

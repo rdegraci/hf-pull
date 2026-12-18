@@ -10,6 +10,7 @@ from hf_pull.application.inventory_repo import (
 )
 from hf_pull.application.list_models import (
     format_size_gb,
+    model_activity,
     size_label_for,
 )
 from hf_pull.application.reconcile_model import (
@@ -28,6 +29,7 @@ from hf_pull.application.transfer_claims import (
     ModelNotFoundError,
     TransferClaims,
 )
+from hf_pull.application.verify_model import verify_status
 from hf_pull.domain.file_status import FileStatus
 from hf_pull.domain.path_policy import DEFAULT_SIZE_THRESHOLD_BYTES
 from hf_pull.domain.work_item import WorkItem
@@ -162,6 +164,9 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
         select_path=select_path,
         kwargs=kwargs,
     )
+    verify = verify_status(normalized, store=store)
+    for row in files:
+        row["verify_label"] = verify["files"].get(row["path"], "")
 
     size_bytes = int(store.local_size(normalized))
     active = _model_is_active(normalized, claims=claims)
@@ -173,5 +178,7 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
         "active": active,
         "downloading": active,
         "blocking_file": None if state is None else state.blocking_file,
+        "activity": model_activity(normalized, claims=claims),
+        "verify_label": verify["label"],
         "files": files,
     }

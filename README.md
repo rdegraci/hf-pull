@@ -72,7 +72,7 @@ Key knobs in `config.yaml`:
 - `host` / `port` — default `127.0.0.1` / `3066` (loopback only)
 - `download.dest_dir` — empty → `<appdir>/downloads`
 - `download.max_retries`, `download.chunk_bytes`
-- `download.size_threshold_bytes`, `download.hang_timeout_seconds`, `download.hash_verify`
+- `download.size_threshold_bytes`, `download.hang_timeout_seconds`
 
 ## Front-end security policy
 

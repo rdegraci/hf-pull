@@ -145,7 +145,6 @@ def test_reconcile_failed_digest_is_incomplete(tmp_path: Path):
         inventory,
         store=store,
         verify=verify_fail,
-        hash_verify=True,
     )
 
     assert len(items) == 1

@@ -7,13 +7,20 @@
  *
  * Python status JSON (labels are pre-formatted text from the server):
  * {
- *   "models": [{ "repo_id": "org/m", "size_label": "115.342 GB downloading" }],
- *   "files":  [{ "path": "a.bin", "progress_label": "12.5 %" }]
+ *   "models": [{ "repo_id": "org/m", "size_label": "115.342 GB downloading",
+ *                "activity": "verify", "verify_label": "verifying 37 %" }],
+ *   "files":  [{ "path": "a.bin", "progress_label": "12.5 %",
+ *                "verify_label": "verified" }]
  * }
  *
  * Stable DOM targets (text only — never HTML injection):
- *   [data-hf-size][data-repo-id]       — model list Size column
- *   [data-hf-progress][data-file-path] — detail Progress column
+ *   [data-hf-size][data-repo-id]          — model list Size column
+ *   [data-hf-verify][data-repo-id]        — model Verify label
+ *   [data-hf-show-when][data-repo-id]     — shown only while the model's
+ *                                           activity is in the space-separated
+ *                                           list (idle, download, verify, delete)
+ *   [data-hf-progress][data-file-path]    — detail Progress column
+ *   [data-hf-verify-file][data-file-path] — detail Verify column
  *
  * Root (optional auto-start):
  *   [data-hf-status-root][data-hf-status-url]
@@ -73,7 +80,60 @@ function statusPoller(options) {
       }
     }
 
+    var byRepo = {};
+    var bi;
+    for (bi = 0; bi < models.length; bi++) {
+      if (models[bi] && models[bi].repo_id != null) {
+        byRepo[models[bi].repo_id] = models[bi];
+      }
+    }
+
+    var verifyNodes = root.querySelectorAll("[data-hf-verify]");
+    var vi;
+    for (vi = 0; vi < verifyNodes.length; vi++) {
+      var verifyModel = byRepo[verifyNodes[vi].getAttribute("data-repo-id")];
+      if (
+        verifyModel &&
+        Object.prototype.hasOwnProperty.call(verifyModel, "verify_label")
+      ) {
+        setText(verifyNodes[vi], verifyModel.verify_label);
+      }
+    }
+
+    var toggleNodes = root.querySelectorAll("[data-hf-show-when]");
+    var ti;
+    for (ti = 0; ti < toggleNodes.length; ti++) {
+      var toggleEl = toggleNodes[ti];
+      var toggleModel = byRepo[toggleEl.getAttribute("data-repo-id")];
+      if (!toggleModel || typeof toggleModel.activity !== "string") {
+        continue;
+      }
+      var allowed = String(toggleEl.getAttribute("data-hf-show-when") || "")
+        .split(" ")
+        .filter(function (word) {
+          return word !== "";
+        });
+      toggleEl.hidden = allowed.indexOf(toggleModel.activity) < 0;
+    }
+
     var files = payload.files || [];
+    var fileVerifyNodes = root.querySelectorAll("[data-hf-verify-file]");
+    var fv;
+    for (fv = 0; fv < fileVerifyNodes.length; fv++) {
+      var fvPath = fileVerifyNodes[fv].getAttribute("data-file-path");
+      var fj;
+      for (fj = 0; fj < files.length; fj++) {
+        if (
+          files[fj] &&
+          files[fj].path === fvPath &&
+          Object.prototype.hasOwnProperty.call(files[fj], "verify_label")
+        ) {
+          setText(fileVerifyNodes[fv], files[fj].verify_label);
+          break;
+        }
+      }
+    }
+
     var progressNodes = root.querySelectorAll("[data-hf-progress]");
     var pi;
     for (pi = 0; pi < progressNodes.length; pi++) {
@@ -427,15 +487,7 @@ function wireOpenModelModal(doc, options) {
     showModal();
 
     // Preserve ``/`` between org and model; encode each path segment.
-    var url =
-      "/models/" +
-      normalized
-        .split("/")
-        .map(function (part) {
-          return encodeURIComponent(part);
-        })
-        .join("/") +
-      "?panel=1";
+    var url = modelPathUrl(normalized) + "?panel=1";
 
     Promise.resolve(
       fetchImpl(url, {
@@ -496,6 +548,79 @@ function wireOpenModelModal(doc, options) {
   });
 
   return { openModel: openModel, stopPanelPoller: stopPanelPoller };
+}
+
+function modelPathUrl(repoId) {
+  return (
+    "/models/" +
+    String(repoId)
+      .split("/")
+      .map(function (part) {
+        return encodeURIComponent(part);
+      })
+      .join("/")
+  );
+}
+
+/**
+ * Verify confirm dialog: a row's Verify button fills #verify-model-modal
+ * (text only) from its data attributes and points the form at that model.
+ */
+function wireVerifyModal(doc, options) {
+  var opts = options || {};
+  var documentRef = doc || (typeof document !== "undefined" ? document : null);
+  if (!documentRef || typeof documentRef.addEventListener !== "function") {
+    return null;
+  }
+  var modalEl = documentRef.getElementById("verify-model-modal");
+  var formEl = documentRef.getElementById("verify-model-form");
+  if (!modalEl || !formEl) {
+    return null;
+  }
+  var bootstrapApi =
+    opts.bootstrap ||
+    (typeof window !== "undefined" ? window.bootstrap : null);
+
+  function fill(selector, text) {
+    var el = modalEl.querySelector(selector);
+    if (el) {
+      el.textContent = text == null ? "" : String(text);
+    }
+  }
+
+  function openFor(button) {
+    var repoId = String(button.getAttribute("data-hf-verify-model") || "").trim();
+    if (!repoId) {
+      return false;
+    }
+    formEl.setAttribute("action", modelPathUrl(repoId));
+    fill("[data-hf-verify-repo]", repoId);
+    fill("[data-hf-verify-files-label]", button.getAttribute("data-hf-verify-files"));
+    fill("[data-hf-verify-size-label]", button.getAttribute("data-hf-verify-size"));
+    fill("[data-hf-verify-estimate-label]", button.getAttribute("data-hf-verify-estimate"));
+    var ModalCtor = bootstrapApi && bootstrapApi.Modal;
+    if (ModalCtor && typeof ModalCtor.getOrCreateInstance === "function") {
+      ModalCtor.getOrCreateInstance(modalEl).show();
+    } else if (ModalCtor) {
+      new ModalCtor(modalEl).show();
+    }
+    return true;
+  }
+
+  documentRef.addEventListener("click", function (event) {
+    var target = event.target;
+    if (!target || typeof target.closest !== "function") {
+      return;
+    }
+    var button = target.closest("[data-hf-verify-model]");
+    if (!button) {
+      return;
+    }
+    event.preventDefault();
+    openFor(button);
+  });
+
+  return { openFor: openFor };
 }
 
 /**
@@ -565,6 +690,7 @@ if (typeof document !== "undefined" && document.addEventListener) {
     wireBusyButtons(document);
     wireCreateModelModal(document);
     wireOpenModelModal(document);
+    wireVerifyModal(document);
     showErrorFromQuery(document);
   });
 }
@@ -577,6 +703,8 @@ if (typeof window !== "undefined") {
   window.formatErrorDetail = formatErrorDetail;
   window.showErrorFromQuery = showErrorFromQuery;
   window.wireOpenModelModal = wireOpenModelModal;
+  window.wireVerifyModal = wireVerifyModal;
+  window.modelPathUrl = modelPathUrl;
   window.wireBusyButtons = wireBusyButtons;
   window.markButtonBusy = markButtonBusy;
   // Back/forward cache can restore a page with a spinning, disabled button.

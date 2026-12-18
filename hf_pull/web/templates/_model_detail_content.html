@@ -14,6 +14,11 @@
       data-repo-id="{{ repo_id }}"
       {% if model is defined and model.active %}data-hf-active="1"{% endif %}
     >{% if model is defined %}{{ model.size_label }}{% else %}{{ size_label }}{% endif %}</span>
+    <span
+      class="model-verify-label text-secondary small ms-2"
+      data-hf-verify
+      data-repo-id="{{ repo_id }}"
+    >{% if model is defined %}{{ model.verify_label }}{% endif %}</span>
   </p>
   <table class="table" id="file-list">
     <thead>
@@ -24,6 +29,7 @@
         <th>Transfer path</th>
         <th>Progress</th>
         <th>Retries</th>
+        <th>Verify</th>
       </tr>
     </thead>
     <tbody>
@@ -37,10 +43,13 @@
           <span data-hf-progress data-file-path="{{ file.path }}">{{ file.progress_label }}</span>
         </td>
         <td class="file-retry-count">{{ file.retry_count }}</td>
+        <td>
+          <span data-hf-verify-file data-file-path="{{ file.path }}">{{ file.verify_label }}</span>
+        </td>
       </tr>
       {% else %}
       <tr id="file-list-empty">
-        <td colspan="6" class="text-secondary">No files inventoried yet.</td>
+        <td colspan="7" class="text-secondary">No files inventoried yet.</td>
       </tr>
       {% endfor %}
     </tbody>

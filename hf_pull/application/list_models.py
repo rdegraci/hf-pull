@@ -10,11 +10,17 @@ from hf_pull.application.run_model_download import (
     is_download_active,
 )
 from hf_pull.application.transfer_claims import ClaimKind, TransferClaims
+from hf_pull.application.verify_model import is_verify_active, verify_status
+from hf_pull.infrastructure.volume_info import is_network_path
 
 # Decimal (SI) units for Size-column labels: KB / MB / GB.
 _KB = 1000
 _MB = 1000**2
 _GB = 1000**3
+
+# Rough read rates for the Verify time estimate (gigabit NAS vs local SSD).
+NETWORK_READ_BYTES_PER_SECOND = 100 * _MB
+LOCAL_READ_BYTES_PER_SECOND = 1000 * _MB
 
 
 def format_size_gb(size_bytes: int) -> str:
@@ -40,6 +46,38 @@ def size_label_for(repo_id: str, size_bytes: int, *, active: bool) -> str:
     return label
 
 
+def format_duration(seconds: float) -> str:
+    """Short human duration such as ``about 1 h 20 min``."""
+    total = int(round(max(0.0, seconds)))
+    if total < 60:
+        return "under a minute"
+    minutes = total // 60
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"about {hours} h {minutes} min"
+    return f"about {minutes} min"
+
+
+def verify_estimate_label(size_bytes: int, *, network: bool) -> str:
+    """Upper-bound time to hash ``size_bytes`` once."""
+    rate = NETWORK_READ_BYTES_PER_SECOND if network else LOCAL_READ_BYTES_PER_SECOND
+    where = "network drive" if network else "local disk"
+    return f"Up to {format_duration(size_bytes / rate)} on a {where}"
+
+
+def model_activity(repo_id: str, *, claims: TransferClaims | None) -> str:
+    """Return ``download``, ``verify``, ``delete``, or ``idle`` for a model."""
+    coordinator = claims if claims is not None else default_transfer_claims()
+    kind = coordinator.claim_kind(repo_id)
+    if kind is not None:
+        return kind.value
+    if is_download_active(repo_id):
+        return ClaimKind.DOWNLOAD.value
+    if is_verify_active(repo_id):
+        return ClaimKind.VERIFY.value
+    return "idle"
+
+
 def _model_is_active(
     repo_id: str,
     *,
@@ -52,28 +90,49 @@ def _model_is_active(
 
 
 def list_models(**kwargs: Any) -> list[dict[str, Any]]:
-    """Return persistent model rows with current on-disk size and active
-    download state.
+    """Return persistent model rows with current on-disk size, active
+    download state, current activity, and the last Verify label.
+
+    ``with_verify_estimate=True`` adds file counts and a Verify time estimate
+    for the confirm dialog (checks the mount table once per call).
     """
     store = kwargs.pop("store", None)
     if store is None:
         raise TypeError("store is required")
     claims = kwargs.pop("claims", None)
+    with_estimate = bool(kwargs.pop("with_verify_estimate", False))
+    detect_network = kwargs.pop("detect_network", is_network_path)
     del kwargs  # reserved for forward-compatible callers
+
+    network = True
+    if with_estimate:
+        try:
+            network = bool(detect_network(store.dest_dir))
+        except Exception:  # noqa: BLE001 — estimate only
+            network = True
 
     rows: list[dict[str, Any]] = []
     for repo_id in store.list_repo_ids():
         size_bytes = int(store.local_size(repo_id))
+        file_count = 0
+        usage = getattr(store, "local_usage", None)
+        if with_estimate and callable(usage):
+            file_count = int(usage(repo_id)[1])
         active = _model_is_active(repo_id, claims=claims)
         state = get_download_state(repo_id, store=store)
-        rows.append(
-            {
-                "repo_id": repo_id,
-                "size_bytes": size_bytes,
-                "size_label": size_label_for(repo_id, size_bytes, active=active),
-                "active": active,
-                "downloading": active,
-                "blocking_file": None if state is None else state.blocking_file,
-            }
-        )
+        row: dict[str, Any] = {
+            "repo_id": repo_id,
+            "size_bytes": size_bytes,
+            "size_label": size_label_for(repo_id, size_bytes, active=active),
+            "size_text": format_size_gb(size_bytes),
+            "active": active,
+            "downloading": active,
+            "blocking_file": None if state is None else state.blocking_file,
+            "activity": model_activity(repo_id, claims=claims),
+            "verify_label": verify_status(repo_id, store=store)["label"],
+            "file_count": file_count,
+        }
+        if with_estimate:
+            row["verify_estimate"] = verify_estimate_label(size_bytes, network=network)
+        rows.append(row)
     return rows

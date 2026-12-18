@@ -32,10 +32,12 @@ from hf_pull.application.transfer_claims import (
     DeleteNotConfirmedError,
     ModelBusyError,
     ModelNotFoundError,
+    NothingToCancelError,
     TransferClaimError,
     TransferClaims,
 )
 from hf_pull.application.update_model import update_model as app_update_model
+from hf_pull.application.verify_model import verify_model as app_verify_model
 from hf_pull.application.update_settings import (
     update_settings as app_update_settings,
 )
@@ -164,7 +166,9 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def model_list_page(request: Request) -> HTMLResponse:
-        models = app_list_models(store=_store(), claims=_claims())
+        models = app_list_models(
+            store=_store(), claims=_claims(), with_verify_estimate=True
+        )
         return templates.TemplateResponse(
             request,
             "model_list.html",
@@ -269,6 +273,36 @@ def create_app(
                 status_code=status.HTTP_303_SEE_OTHER,
             )
 
+        if action_name == "verify":
+            try:
+                app_verify_model(repo_id, **kwargs)
+            except ModelNotFoundError as exc:
+                return _error_redirect("/", str(exc), title="Model not found")
+            except TransferClaimError as exc:
+                return _error_redirect(stay_path, str(exc))
+            except OSError as exc:
+                _log.exception("verify failed with storage error repo=%s", repo_id)
+                return _storage_error_redirect(stay_path, exc)
+            except Exception as exc:  # noqa: BLE001 — e.g. Hub inventory failure
+                _log.exception("verify could not start repo=%s", repo_id)
+                return _error_redirect(
+                    stay_path, f"Cannot start verify: {exc}", title="Verify error"
+                )
+            return RedirectResponse(
+                url=stay_path,
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+        if action_name == "cancel":
+            try:
+                kwargs["claims"].request_cancel(repo_id.strip())
+            except NothingToCancelError as exc:
+                return _error_redirect(stay_path, str(exc), title="Nothing to cancel")
+            return RedirectResponse(
+                url=stay_path,
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
         if action_name == "delete":
             # Detail form posts after browser confirm(). Treat missing confirmed
             # as True; explicit false-like values reject without deleting.
@@ -334,7 +368,6 @@ def create_app(
         chunk_bytes: str = Form(...),
         size_threshold_bytes: str = Form(...),
         hang_timeout_seconds: str = Form(...),
-        hash_verify: str | None = Form(None),
         hf_token: str | None = Form(None),
         clear_hf_token: str | None = Form(None),
     ) -> Response:
@@ -348,7 +381,6 @@ def create_app(
                 chunk_bytes=chunk_bytes,
                 size_threshold_bytes=size_threshold_bytes,
                 hang_timeout_seconds=hang_timeout_seconds,
-                hash_verify=bool(hash_verify),
                 hf_token=hf_token,
                 clear_hf_token=bool(clear_hf_token),
             )
@@ -364,7 +396,6 @@ def create_app(
                 "chunk_bytes": chunk_bytes,
                 "size_threshold_bytes": size_threshold_bytes,
                 "hang_timeout_seconds": hang_timeout_seconds,
-                "hash_verify": bool(hash_verify),
             }
             return templates.TemplateResponse(
                 request,
@@ -438,6 +469,8 @@ def create_app(
                     "repo_id": row["repo_id"],
                     "size_label": row["size_label"],
                     "active": row["active"],
+                    "activity": row["activity"],
+                    "verify_label": row["verify_label"],
                 }
                 for row in models
             ],
@@ -464,6 +497,7 @@ def create_app(
                     "status": file_row["status"],
                     "transfer_path": file_row["transfer_path"],
                     "retry_count": file_row["retry_count"],
+                    "verify_label": file_row.get("verify_label", ""),
                 }
                 for file_row in detail["files"]
             ]

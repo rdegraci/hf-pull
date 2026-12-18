@@ -15,5 +15,3 @@ download:
   size_threshold_bytes: 48318382080
   # Seconds with no on-disk size growth before hang terminate + retry.
   hang_timeout_seconds: 120
-  # When true, also check digests when the Hub provides them.
-  hash_verify: false

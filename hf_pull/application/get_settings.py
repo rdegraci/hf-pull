@@ -32,7 +32,6 @@ def get_settings(*, app_dir: Path | None = None) -> dict[str, Any]:
         "chunk_bytes": config.chunk_bytes,
         "size_threshold_bytes": config.size_threshold_bytes,
         "hang_timeout_seconds": config.hang_timeout_seconds,
-        "hash_verify": config.hash_verify,
         "hf_token_set": bool(config.hf_token),
         "hf_token_from_process": hf_token_from_process_env(),
     }

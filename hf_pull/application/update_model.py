@@ -9,7 +9,10 @@ from typing import Any, Callable
 from hf_pull.application.build_work_queue import (
     build_work_queue as default_build_work_queue,
 )
-from hf_pull.application.create_model import default_transfer_claims
+from hf_pull.application.create_model import (
+    cancel_kwargs_for,
+    default_transfer_claims,
+)
 from hf_pull.application.inventory_repo import (
     inventory_repo as default_inventory_repo,
 )
@@ -20,6 +23,7 @@ from hf_pull.application.run_model_download import (
     run_model_download as default_run_model_download,
 )
 from hf_pull.application.transfer_claims import (
+    OperationCancelledError,
     ModelNotFoundError,
     TransferClaims,
 )
@@ -91,6 +95,8 @@ def update_model(
         _log.exception("update failed before download repo=%s", normalized)
         raise
 
+    cancel_kwargs = cancel_kwargs_for(coordinator, normalized)
+
     def _run() -> None:
         try:
             _log.info(
@@ -102,9 +108,12 @@ def update_model(
                 normalized,
                 store=store,
                 queue=queue,
+                **cancel_kwargs,
                 **kwargs,
             )
             _log.info("update download thread finished ok repo=%s", normalized)
+        except OperationCancelledError:
+            _log.info("update download cancelled by operator repo=%s", normalized)
         except Exception:
             _log.exception("update download thread failed repo=%s", normalized)
             raise

@@ -20,7 +20,6 @@ DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024  # 8388608
 # ~45 GB safety margin under the Hub ~50 GB HTTP limit.
 DEFAULT_SIZE_THRESHOLD_BYTES = 45 * 1024**3
 DEFAULT_HANG_TIMEOUT_SECONDS = 120.0
-DEFAULT_HASH_VERIFY = False
 
 _SEED_PAIRS = (
     ("dot_env.example", ".env"),
@@ -39,7 +38,6 @@ class OperatorConfig:
     chunk_bytes: int
     size_threshold_bytes: int
     hang_timeout_seconds: float
-    hash_verify: bool
     hf_token: str | None = None
 
 
@@ -296,10 +294,6 @@ def load_operator_config(app_dir: Path | None = None) -> OperatorConfig:
             "download.hang_timeout_seconds must be a finite number > 0"
         )
 
-    hash_verify = DEFAULT_HASH_VERIFY
-    if "hash_verify" in download and download["hash_verify"] is not None:
-        hash_verify = _as_bool(download["hash_verify"], "download.hash_verify")
-
     return OperatorConfig(
         host=host,
         port=port,
@@ -308,7 +302,6 @@ def load_operator_config(app_dir: Path | None = None) -> OperatorConfig:
         chunk_bytes=chunk_bytes,
         size_threshold_bytes=size_threshold_bytes,
         hang_timeout_seconds=hang_timeout_seconds,
-        hash_verify=hash_verify,
         hf_token=_resolve_hf_token(root),
     )
 
@@ -324,7 +317,6 @@ def printable_operator_config(config: OperatorConfig) -> Mapping[str, Any]:
             "chunk_bytes": config.chunk_bytes,
             "size_threshold_bytes": config.size_threshold_bytes,
             "hang_timeout_seconds": config.hang_timeout_seconds,
-            "hash_verify": config.hash_verify,
         },
         "hf_token_set": bool(config.hf_token),
     }
@@ -354,7 +346,6 @@ def write_operator_config_yaml(
     chunk_bytes: int,
     size_threshold_bytes: int,
     hang_timeout_seconds: float,
-    hash_verify: bool,
     app_dir: Path | None = None,
 ) -> Path:
     """Overwrite app-dir ``config.yaml`` with validated operator knobs.
@@ -388,7 +379,6 @@ def write_operator_config_yaml(
         raise ValueError(
             "download.hang_timeout_seconds must be a finite number > 0"
         )
-    verify = _as_bool(hash_verify, "download.hash_verify")
 
     # Resolve once so invalid relative/absolute paths still validate round-trip.
     _resolve_dest_dir(dest_text, root)
@@ -402,7 +392,6 @@ def write_operator_config_yaml(
             "chunk_bytes": chunk,
             "size_threshold_bytes": threshold,
             "hang_timeout_seconds": hang,
-            "hash_verify": verify,
         },
     }
     config_path = root / "config.yaml"

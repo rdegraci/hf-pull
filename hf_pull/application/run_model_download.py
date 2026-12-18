@@ -16,11 +16,15 @@ from hf_pull.application.select_transfer_path import (
     select_path_kwargs,
     select_transfer_path as default_select_transfer_path,
 )
-from hf_pull.application.transfer_claims import ModelBusyError
+from hf_pull.application.transfer_claims import (
+    ModelBusyError,
+    OperationCancelledError,
+)
 from hf_pull.application.transfer_one_file import (
     transfer_one_file as default_transfer_one_file,
 )
 from hf_pull.application.verify_file import verify_file as default_verify_file
+from hf_pull.domain.file_status import FileStatus
 from hf_pull.domain.model_repo import FileOutcome
 from hf_pull.domain.work_item import WorkItem
 from hf_pull.paths import DEFAULT_MAX_RETRIES
@@ -321,6 +325,22 @@ def _progress_bytes(path: Path) -> int:
     return 0
 
 
+def _discard_rejected_final(
+    model_dir: Path, relative_path: str, final_path: Path
+) -> None:
+    """Remove a rejected final file and its Hub local-dir metadata."""
+    _logger.warning(
+        "removing rejected final file before re-download file=%s path=%s",
+        relative_path,
+        final_path,
+    )
+    final_path.unlink(missing_ok=True)
+    metadata = (
+        model_dir / ".cache" / "huggingface" / "download" / f"{relative_path}.metadata"
+    )
+    metadata.unlink(missing_ok=True)
+
+
 def _resolve_queue(
     repo_id: str,
     *,
@@ -373,7 +393,7 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
     backoff_seconds = float(
         kwargs.pop("backoff_seconds", _DEFAULT_BACKOFF_SECONDS)
     )
-    hash_verify = bool(kwargs.pop("hash_verify", False))
+    should_cancel: Callable[[], bool] | None = kwargs.pop("should_cancel", None)
 
     select_path = kwargs.pop("select_path", None) or default_select_transfer_path
     transfer = kwargs.pop("transfer", None) or default_transfer_one_file
@@ -391,11 +411,9 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
     kwargs.pop("reconciled", None)
 
     _logger.info(
-        "download run starting repo=%s max_retries=%s hash_verify=%s "
-        "prebuilt_queue=%s",
+        "download run starting repo=%s max_retries=%s prebuilt_queue=%s",
         normalized,
         max_retries,
-        hash_verify,
         queue is not None,
     )
     _claim_run(normalized)
@@ -433,6 +451,10 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
 
         model_dir = Path(store.model_dir(normalized))
         for index, item in enumerate(work, start=1):
+            if should_cancel is not None and should_cancel():
+                raise OperationCancelledError(
+                    f"Download cancelled for {normalized!r} before {item.file.path!r}"
+                )
             _logger.info(
                 "download file begin repo=%s index=%s/%s file=%s "
                 "status=%s expected_size=%s",
@@ -451,7 +473,7 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
                     store=store,
                     max_retries=max_retries,
                     backoff_seconds=backoff_seconds,
-                    hash_verify=hash_verify,
+                    should_cancel=should_cancel,
                     select_path=select_path,
                     transfer=transfer,
                     verify=verify,
@@ -459,6 +481,15 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
                     publish=publish,
                     kwargs=kwargs,
                 )
+            except OperationCancelledError:
+                _logger.info(
+                    "download cancelled repo=%s on file=%s index=%s/%s",
+                    normalized,
+                    item.file.path,
+                    index,
+                    len(work),
+                )
+                raise
             except Exception:
                 _logger.exception(
                     "download stopped repo=%s on file=%s index=%s/%s",
@@ -487,7 +518,7 @@ def _process_work_item(
     store: Any,
     max_retries: int,
     backoff_seconds: float,
-    hash_verify: bool,
+    should_cancel: Callable[[], bool] | None,
     select_path: Callable[..., str],
     transfer: Callable[..., Any],
     verify: Callable[..., bool],
@@ -501,11 +532,18 @@ def _process_work_item(
     final_path = model_dir / relative_path
     staged = staged_path_for(final_path)
 
+    local_size = item.local_size
+    if item.status is FileStatus.INCOMPLETE and final_path.is_file():
+        # A final file that failed its size or hash check must not be reused:
+        # the Hub client would treat it as already downloaded.
+        _discard_rejected_final(model_dir, relative_path, final_path)
+        local_size = 0
+
     record = FileAttemptState(
         relative_path=relative_path,
         expected_size=expected_size,
         digest=digest,
-        progress_bytes=item.local_size,
+        progress_bytes=local_size,
     )
     _update_file_record(repo_id, record, store=store)
 
@@ -533,6 +571,8 @@ def _process_work_item(
             transfer_kwargs.pop("on_progress", None)
             if item.file.revision:
                 transfer_kwargs["revision"] = item.file.revision
+            if should_cancel is not None:
+                transfer_kwargs["should_cancel"] = should_cancel
 
             def on_progress(nbytes: int) -> None:
                 # Hang-watch samples feed the durable/UI progress record so
@@ -566,7 +606,6 @@ def _process_work_item(
                     path=staged,
                     expected_size=expected_size,
                     digest=digest,
-                    hash_verify=hash_verify,
                 )
             )
             if not ok:
@@ -586,6 +625,13 @@ def _process_work_item(
                 record.retry_count,
             )
             return
+        except OperationCancelledError:
+            record.progress_bytes = max(
+                record.progress_bytes, _progress_bytes(staged)
+            )
+            record.error = "cancelled"
+            _update_file_record(repo_id, record, store=store)
+            raise
         except BaseException as exc:
             last_error = exc
             record.progress_bytes = max(
@@ -606,6 +652,12 @@ def _process_work_item(
             if attempt_index + 1 >= max_attempts:
                 break
             sleep_fn(backoff_seconds)
+            if should_cancel is not None and should_cancel():
+                record.error = "cancelled"
+                _update_file_record(repo_id, record, store=store)
+                raise OperationCancelledError(
+                    f"Download cancelled for {repo_id!r} during {relative_path!r}"
+                )
 
     record.outcome = "failed"
     _update_file_record(repo_id, record, store=store)

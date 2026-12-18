@@ -82,18 +82,40 @@ def _entry_size(entry: Any, path: str) -> int:
     return value
 
 
+def _is_hex(text: str, length: int) -> bool:
+    return len(text) == length and all(c in "0123456789abcdef" for c in text)
+
+
+def _entry_git_blob_digest(entry: Any) -> str | None:
+    """Return ``gitsha1:<oid>`` for a plain (non-LFS) Git blob, else None.
+
+    A Git blob OID is SHA-1 over ``b"blob <size>\\0" + content``, so it can be
+    recomputed locally to check small files that have no LFS SHA-256.
+    """
+    if isinstance(entry, Mapping):
+        oid = entry.get("blob_id") or entry.get("oid")
+    else:
+        oid = getattr(entry, "blob_id", None)
+    if not oid:
+        return None
+    text = str(oid).strip().lower()
+    if not _is_hex(text, 40):
+        return None
+    return f"gitsha1:{text}"
+
+
 def _entry_digest(entry: Any) -> str | None:
     """Return a Verification-compatible digest when Hub provides a supported one.
 
-    LFS entries expose content SHA-256. Plain Git blob OIDs are not content
-    digests suitable for hashlib verification, so they are omitted.
+    LFS entries expose content SHA-256 (``sha256:<hex>``). Plain Git files
+    expose their blob OID, returned as ``gitsha1:<hex>``.
     """
     if isinstance(entry, Mapping):
         lfs = entry.get("lfs")
     else:
         lfs = getattr(entry, "lfs", None)
     if lfs is None:
-        return None
+        return _entry_git_blob_digest(entry)
     if isinstance(lfs, Mapping):
         sha256 = lfs.get("sha256") or lfs.get("oid")
     else:

@@ -18,7 +18,10 @@ from hf_pull.application.reconcile_model import (
 from hf_pull.application.run_model_download import (
     run_model_download as default_run_model_download,
 )
-from hf_pull.application.transfer_claims import TransferClaims
+from hf_pull.application.transfer_claims import (
+    OperationCancelledError,
+    TransferClaims,
+)
 from hf_pull.domain.model_repo import ModelRepo
 from hf_pull.domain.work_item import WorkItem
 
@@ -29,6 +32,15 @@ _log = logging.getLogger("hf_pull.application.create_model")
 def default_transfer_claims() -> TransferClaims:
     """Process-wide claims coordinator shared by create/update/delete."""
     return _DEFAULT_CLAIMS
+
+
+def cancel_kwargs_for(coordinator: Any, repo_id: str) -> dict[str, Any]:
+    """Return ``should_cancel`` for the claim's cancel event, when supported."""
+    get_event = getattr(coordinator, "cancel_event", None)
+    event = get_event(repo_id) if callable(get_event) else None
+    if event is None:
+        return {}
+    return {"should_cancel": event.is_set}
 
 
 def create_model(
@@ -87,6 +99,8 @@ def create_model(
         _log.exception("create failed while persisting repo=%s", normalized)
         raise
 
+    cancel_kwargs = cancel_kwargs_for(coordinator, repo.repo_id)
+
     def _run() -> None:
         try:
             _log.info("create download thread starting repo=%s", repo.repo_id)
@@ -96,9 +110,12 @@ def create_model(
                 inventory=inventory_fn,
                 reconcile=reconcile_fn,
                 build_queue=queue_fn,
+                **cancel_kwargs,
                 **kwargs,
             )
             _log.info("create download thread finished ok repo=%s", repo.repo_id)
+        except OperationCancelledError:
+            _log.info("create download cancelled by operator repo=%s", repo.repo_id)
         except Exception:
             _log.exception("create download thread failed repo=%s", repo.repo_id)
             raise

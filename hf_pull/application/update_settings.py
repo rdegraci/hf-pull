@@ -23,7 +23,6 @@ def update_settings(
     chunk_bytes: int | str = 8388608,
     size_threshold_bytes: int | str = 45 * 1024**3,
     hang_timeout_seconds: float | str = 120,
-    hash_verify: bool | str = False,
     hf_token: str | None = None,
     clear_hf_token: bool = False,
     app_dir: Path | None = None,
@@ -46,7 +45,6 @@ def update_settings(
         chunk_bytes=chunk_bytes,
         size_threshold_bytes=size_threshold_bytes,
         hang_timeout_seconds=hang_timeout_seconds,
-        hash_verify=hash_verify,
         app_dir=root,
     )
     update_dotenv_hf_token(
