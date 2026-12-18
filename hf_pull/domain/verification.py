@@ -21,10 +21,17 @@ def _parse_digest(digest: str) -> tuple[str, str] | None:
 
 
 def _stream_hexdigest(path: Path, algorithm: str) -> str | None:
-    """Stream ``path`` through a hashlib algorithm; return lowercase hex or None."""
+    """Stream ``path`` through a hashlib algorithm; return lowercase hex or None.
+
+    Variable-length (XOF) algorithms such as SHAKE require an explicit
+    ``hexdigest(length)`` and are rejected unless explicitly supported.
+    """
     try:
         hasher = hashlib.new(algorithm)
     except ValueError:
+        return None
+    # digest_size == 0 marks SHAKE / other XOFs; no-arg hexdigest would raise.
+    if hasher.digest_size == 0:
         return None
     with path.open("rb") as handle:
         while True:

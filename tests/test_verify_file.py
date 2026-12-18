@@ -159,6 +159,34 @@ def test_rejects_unsupported_algorithm_when_hash_verify_enabled(
     )
 
 
+def test_rejects_shake_digest_without_raising(tmp_path: Path) -> None:
+    """SHAKE is accepted by hashlib.new but needs hexdigest(length).
+
+    With hash verify on and a size-matching file, an unsupported SHAKE
+    digest must return False — not raise TypeError.
+    """
+    data = b"shake-payload"
+    path = tmp_path / "shake.bin"
+    path.write_bytes(data)
+    # Plausible Hub-style digest; verifier does not support variable-length XOFs.
+    digest = "shake_128:" + ("ab" * 16)
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=len(data), digest=digest
+        )
+        is False
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=len(data),
+            digest=digest,
+            hash_verify=True,
+        )
+        is False
+    )
+
+
 def test_zero_byte_file_with_matching_empty_digest(tmp_path: Path) -> None:
     path = tmp_path / "empty-digest.bin"
     path.write_bytes(b"")
