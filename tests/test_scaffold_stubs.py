@@ -71,8 +71,8 @@ def test_domain_types_and_policy_stubs():
         PathPolicy().select_path(1)
     with pytest.raises(NotImplementedError):
         HangDetector(60.0).is_hung([])
-    with pytest.raises(NotImplementedError):
-        Verification().verify(Path("/tmp/a.bin"), expected_size=1)
+    # Verification is implemented: missing path fails size check (no raise).
+    assert Verification().verify(Path("/tmp/a.bin"), expected_size=1) is False
 
 
 def test_application_functions_are_callables_and_raise():
@@ -126,6 +126,10 @@ def test_application_functions_are_callables_and_raise():
     ]
     for fn in modules:
         assert callable(fn)
+        if fn is verify_file.verify_file:
+            # verify_file is implemented: missing path fails verification.
+            assert fn(path=Path("/tmp/a.bin"), expected_size=1) is False
+            continue
         with pytest.raises(NotImplementedError):
             if fn is transfer_one_file.transfer_one_file:
                 fn(
@@ -135,8 +139,6 @@ def test_application_functions_are_callables_and_raise():
                 )
             elif fn is watch_for_hang.watch_for_hang:
                 fn(path=Path("/tmp/a.bin"))
-            elif fn is verify_file.verify_file:
-                fn(path=Path("/tmp/a.bin"), expected_size=1)
             elif fn is select_transfer_path.select_transfer_path:
                 fn(1)
             elif fn is list_models.list_models:

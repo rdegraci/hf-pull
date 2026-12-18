@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+from hf_pull.domain.verification import Verification
 
 
 def verify_file(
@@ -15,4 +18,10 @@ def verify_file(
     """Check the final local byte size and an optional digest using
     Verification before accepting a file as complete.
     """
-    raise NotImplementedError
+    hash_verify = bool(kwargs.get("hash_verify", False))
+    verification = Verification(hash_verify=hash_verify)
+    return verification.verify(
+        Path(path),
+        expected_size=expected_size,
+        digest=digest,
+    )
