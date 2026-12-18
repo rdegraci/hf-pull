@@ -87,6 +87,57 @@ def test_skips_digest_when_not_provided_even_if_hash_verify(tmp_path: Path) -> N
     )
 
 
+def test_rejects_empty_string_digest_when_hash_verify_enabled(
+    tmp_path: Path,
+) -> None:
+    """digest=None skips hash check; digest='' is present but invalid → fail.
+
+    With hash_verify off, both values are ignored and size match still passes.
+    """
+    data = b"empty-digest-guard"
+    path = tmp_path / "empty-str-digest.bin"
+    path.write_bytes(data)
+    size = len(data)
+
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=size, digest=None
+        )
+        is True
+    )
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=size, digest=""
+        )
+        is False
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=size,
+            digest="",
+            hash_verify=True,
+        )
+        is False
+    )
+
+    assert (
+        Verification(hash_verify=False).verify(
+            path, expected_size=size, digest=""
+        )
+        is True
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=size,
+            digest="",
+            hash_verify=False,
+        )
+        is True
+    )
+
+
 def test_accepts_matching_digest_when_enabled(tmp_path: Path) -> None:
     data = b"digest-ok-payload"
     path = tmp_path / "digest-ok.bin"
