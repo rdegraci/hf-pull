@@ -20,6 +20,7 @@ from hf_pull.application.run_model_download import (
     is_download_active,
 )
 from hf_pull.application.select_transfer_path import (
+    select_path_kwargs,
     select_transfer_path as default_select_transfer_path,
 )
 from hf_pull.application.transfer_claims import (
@@ -88,7 +89,9 @@ def _file_rows_from_reconciled(
         transfer_path = None if record is None else record.transfer_path
         if transfer_path is None and item.status.needs_download:
             try:
-                transfer_path = select_path(expected, **kwargs)
+                transfer_path = select_path(
+                    expected, **select_path_kwargs(kwargs)
+                )
             except NotImplementedError:
                 transfer_path = _fallback_transfer_path(expected, kwargs)
         if transfer_path is None:
