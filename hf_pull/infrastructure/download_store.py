@@ -13,8 +13,12 @@ from hf_pull.domain.repo_file import RepoFile
 
 _LIBRARY_FILENAME = ".hf_pull_library.json"
 _RECORD_FILENAME = ".hf_pull_record.json"
-_STAGED_SUFFIX = ".part"
+# Staged downloads live under this reserved directory so a Hub file whose
+# final name ends in ``.part`` (or any other suffix) can never collide with
+# another file's staging path.
+_STAGING_DIRNAME = ".hf_pull_staging"
 _META_NAMES = frozenset({_LIBRARY_FILENAME, _RECORD_FILENAME})
+_RESERVED_PATH_PARTS = frozenset({*_META_NAMES, _STAGING_DIRNAME})
 
 
 class PathEscapeError(ValueError):
@@ -107,9 +111,9 @@ class DownloadStore:
                 f"relative path must stay inside the model folder, "
                 f"got {relative_path!r}"
             )
-        if any(part in _META_NAMES for part in rel.parts):
+        if any(part in _RESERVED_PATH_PARTS for part in rel.parts):
             raise PathEscapeError(
-                f"relative path must not target store metadata, "
+                f"relative path must not target store metadata or staging, "
                 f"got {relative_path!r}"
             )
 
@@ -140,6 +144,23 @@ class DownloadStore:
                 f"relative path escapes model folder: {relative_path!r}"
             )
         return current
+
+    def staged_path_for(self, repo_id: str, relative_path: str) -> Path:
+        """Return the staging path for ``relative_path`` under the model folder.
+
+        Staging uses a reserved ``.hf_pull_staging/`` tree that mirrors the
+        repository-relative layout. That namespace cannot overlap any accepted
+        final path (including names that end in ``.part``).
+        """
+        model_root = self.model_dir(repo_id)
+        # Validate the relative path the same way final inspection does.
+        self._safe_relative_path(model_root, relative_path)
+        return self._staged_path(model_root, relative_path)
+
+    def _staged_path(self, model_root: Path, relative_path: str) -> Path:
+        """Map a validated repo-relative path to its staging location."""
+        rel = Path(relative_path)
+        return (model_root / _STAGING_DIRNAME).joinpath(*rel.parts)
 
     def _repo_file_to_dict(self, entry: RepoFile) -> dict[str, Any]:
         return {
@@ -285,8 +306,9 @@ class DownloadStore:
     def local_size(self, repo_id: str) -> int:
         """Return total on-disk bytes for a model folder (final + staged).
 
-        Metadata files and symlink escapes are excluded. Staged ``*.part``
-        bytes are included so partial downloads contribute to on-disk usage.
+        Metadata files and symlink escapes are excluded. Staged bytes under
+        ``.hf_pull_staging/`` are included so partial downloads contribute to
+        on-disk usage.
         """
         root = self.model_dir(repo_id)
         if not root.is_dir() or root.is_symlink():
@@ -328,13 +350,15 @@ class DownloadStore:
     def inspect_file(self, repo_id: str, relative_path: str) -> dict[str, Any]:
         """Return presence and byte size for one repository-relative path.
 
-        Final files and staged ``*.part`` siblings are distinct: a staged
-        partial without a final file is reported as incomplete. Path
-        traversal and symlink escapes are rejected.
+        Final files and staged copies under ``.hf_pull_staging/`` are
+        distinct namespaces: a staged partial without a final file is
+        reported as incomplete. A Hub file named ``weights.part`` never
+        collides with staging for ``weights``. Path traversal and symlink
+        escapes are rejected.
         """
         model_root = self.model_dir(repo_id)
         final = self._safe_relative_path(model_root, relative_path)
-        staged = final.with_name(final.name + _STAGED_SUFFIX)
+        staged = self._staged_path(model_root, relative_path)
         root = self._assert_model_dir_safe(model_root)
 
         present = False
