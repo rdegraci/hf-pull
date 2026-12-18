@@ -24,5 +24,7 @@ def select_transfer_path(expected_size: int, **kwargs: Any) -> str:
         if threshold is None:
             policy = PathPolicy()
         else:
-            policy = PathPolicy(threshold_bytes=int(threshold))
+            # Pass through without int() truncation so PathPolicy rejects
+            # fractional overrides the same way as direct construction.
+            policy = PathPolicy(threshold_bytes=threshold)
     return policy.select_path(int(expected_size))
