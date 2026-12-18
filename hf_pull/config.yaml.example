@@ -1,0 +1,13 @@
+# Knobs for hf-pull (secrets stay in .env)
+# Copied to app dir as config.yaml when that file does not exist.
+
+# Local UI / daemon bind (loopback only by default)
+# Default URL: http://127.0.0.1:3066/
+host: "127.0.0.1"
+port: 3066
+
+# Where acquired files land. Empty dest_dir → <appdir>/downloads
+download:
+  dest_dir: ""
+  max_retries: 5
+  chunk_bytes: 8388608

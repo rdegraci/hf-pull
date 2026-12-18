@@ -1,0 +1,14 @@
+.venv/
+.layercake/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+.env
+*.egg
+notes
+docs/cache/

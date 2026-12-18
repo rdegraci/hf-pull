@@ -1,0 +1,8 @@
+# Secrets for hf-pull
+# Copied to app dir as .env when that file does not exist. Never overwritten later.
+# Fill values locally. Do not commit a live .env.
+
+# Hugging Face Hub token for gated or private repos.
+# Required for: downloads that need authentication
+# Get token: https://huggingface.co/settings/tokens
+HF_TOKEN=

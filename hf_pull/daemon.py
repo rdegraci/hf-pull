@@ -1,0 +1,231 @@
+"""Daemon lifecycle helpers (LaunchAgent install/uninstall + start/stop/status).
+
+LaunchAgent ProgramArguments: hf-pull daemon run
+Label: com.hf-pull.daemon
+Plist: ~/Library/LaunchAgents/com.hf-pull.daemon.plist
+"""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+from hf_pull.paths import ensure_app_dir
+
+LABEL = "com.hf-pull.daemon"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 3066
+
+
+def require_macos() -> None:
+    if sys.platform != "darwin":
+        raise RuntimeError("hf-pull daemon requires macOS.")
+
+
+def default_label() -> str:
+    return LABEL
+
+
+def default_plist_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+
+
+def _uid() -> int:
+    return os.getuid()
+
+
+def _domain() -> str:
+    return f"gui/{_uid()}"
+
+
+def _load_config() -> tuple[str, int]:
+    app_dir = ensure_app_dir()
+    config_path = app_dir / "config.yaml"
+    host = DEFAULT_HOST
+    port = DEFAULT_PORT
+    if config_path.is_file():
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        if isinstance(data, dict):
+            if "host" in data and data["host"] is not None:
+                host = str(data["host"])
+            if "port" in data and data["port"] is not None:
+                port = int(data["port"])
+    return host, port
+
+
+def resolve_daemon_command() -> list[str]:
+    which = shutil.which("hf-pull")
+    if which:
+        return [which, "daemon", "run"]
+    return [sys.executable, "-m", "hf_pull", "daemon", "run"]
+
+
+def _plist_bytes(program_args: list[str], log_path: Path) -> bytes:
+    payload = {
+        "Label": LABEL,
+        "ProgramArguments": [str(arg) for arg in program_args],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": str(log_path),
+        "StandardErrorPath": str(log_path),
+    }
+    return plistlib.dumps(payload, fmt=plistlib.FMT_XML)
+
+
+def _launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["launchctl", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def install() -> str:
+    require_macos()
+    app_dir = ensure_app_dir()
+    log_path = app_dir / "logs" / "daemon.log"
+    plist = default_plist_path()
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_bytes(_plist_bytes(resolve_daemon_command(), log_path))
+    _launchctl(["bootout", f"{_domain()}/{LABEL}"])
+    result = _launchctl(["bootstrap", _domain(), str(plist)])
+    if result.returncode != 0 and "already bootstrapped" not in (result.stderr or ""):
+        result = _launchctl(["load", "-w", str(plist)])
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or "launchctl load failed")
+    return str(plist)
+
+
+def uninstall() -> None:
+    require_macos()
+    plist = default_plist_path()
+    _launchctl(["bootout", f"{_domain()}/{LABEL}"])
+    _launchctl(["unload", "-w", str(plist)])
+    if plist.exists():
+        plist.unlink()
+
+
+def start() -> None:
+    require_macos()
+    target = f"{_domain()}/{LABEL}"
+    result = _launchctl(["kickstart", "-k", target])
+    if result.returncode == 0:
+        return
+    # Job may be unloaded after stop/bootout — bring the plist back.
+    plist = default_plist_path()
+    if not plist.is_file():
+        raise RuntimeError(
+            result.stderr.strip()
+            or "daemon not installed; run: hf-pull daemon install"
+        )
+    boot = _launchctl(["bootstrap", _domain(), str(plist)])
+    if boot.returncode != 0 and "already bootstrapped" not in (boot.stderr or ""):
+        loaded = _launchctl(["load", "-w", str(plist)])
+        if loaded.returncode != 0:
+            raise RuntimeError(
+                (boot.stderr or loaded.stderr or "").strip()
+                or "launchctl start failed"
+            )
+    kicked = _launchctl(["kickstart", "-k", target])
+    if kicked.returncode != 0:
+        legacy = _launchctl(["start", LABEL])
+        if legacy.returncode != 0:
+            raise RuntimeError(
+                (kicked.stderr or legacy.stderr or "").strip()
+                or "launchctl start failed"
+            )
+
+
+def stop() -> None:
+    """Unload the LaunchAgent so KeepAlive cannot immediately respawn it."""
+    require_macos()
+    target = f"{_domain()}/{LABEL}"
+    result = _launchctl(["bootout", target])
+    if result.returncode == 0:
+        return
+    plist = default_plist_path()
+    unloaded = _launchctl(["unload", "-w", str(plist)])
+    if unloaded.returncode != 0:
+        # Last resort: signal the process (KeepAlive may bring it back).
+        killed = _launchctl(["kill", "SIGTERM", target])
+        if killed.returncode != 0:
+            raise RuntimeError(
+                (result.stderr or unloaded.stderr or killed.stderr or "").strip()
+                or "launchctl stop failed"
+            )
+
+
+def restart() -> None:
+    """Hard-restart the running job in one step.
+
+    Do not stop()+start(): the plist uses KeepAlive, so stop only schedules a
+    respawn and the following kickstart races launchd's throttle window.
+    """
+    require_macos()
+    target = f"{_domain()}/{LABEL}"
+    result = _launchctl(["kickstart", "-k", target])
+    if result.returncode == 0:
+        return
+    # Not loaded (for example after a real stop) — start loads then kicks.
+    start()
+
+
+def status() -> str:
+    require_macos()
+    result = _launchctl(["print", f"{_domain()}/{LABEL}"])
+    if result.returncode == 0:
+        return result.stdout.strip()
+    result = _launchctl(["list", LABEL])
+    if result.returncode == 0:
+        return result.stdout.strip()
+    return f"{LABEL}: not loaded"
+
+
+def run_server() -> int:
+    """Foreground Uvicorn process for daemon run / LaunchAgent."""
+    import uvicorn
+
+    from hf_pull.logging_setup import (
+        get_logger,
+        print_session_log_path,
+        setup_session_logging,
+        shutdown_logging,
+    )
+    from hf_pull.server import create_app
+
+    app_dir = ensure_app_dir()
+    log_path = setup_session_logging(app_directory=app_dir)
+    print_session_log_path(log_path)
+    host, port = _load_config()
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise RuntimeError(
+            f"Refusing to bind non-loopback host {host!r}; "
+            "set host to 127.0.0.1 in config.yaml"
+        )
+    log = get_logger()
+    log.info(
+        "Daemon starting hf-pull host=%s port=%s app_dir=%s session_log=%s",
+        host,
+        port,
+        app_dir,
+        log_path,
+    )
+    exit_code = 0
+    try:
+        uvicorn.run(create_app(), host=host, port=port, log_level="info")
+        log.info("Daemon uvicorn exited cleanly")
+    except Exception:
+        exit_code = 1
+        log.exception("Daemon server failed")
+        raise
+    finally:
+        path = shutdown_logging() or log_path
+        print_session_log_path(path)
+    return exit_code

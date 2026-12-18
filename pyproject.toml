@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hf-pull"
+version = "0.1.0"
+description = "focused localhost tool whose sole purpose is reliable acquisition of large files"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "python-dotenv>=1.0",
+  "PyYAML>=6.0",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "jinja2>=3.1",
+]
+
+[project.scripts]
+"hf-pull" = "hf_pull.cli:main"
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "httpx>=0.27",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["hf_pull*"]
+
+[tool.setuptools.package-data]
+"hf_pull" = [
+  "dot_env.example",
+  "config.yaml.example",
+  "web/templates/*",
+  "web/static/*",
+  "web/vendor/bootstrap/css/*",
+  "web/vendor/bootstrap/js/*",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
