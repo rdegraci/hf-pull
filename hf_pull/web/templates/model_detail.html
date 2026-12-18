@@ -1,27 +1,14 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>hf-pull — Model detail</title>
-  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
-  <link rel="stylesheet" href="/static/app.css">
-</head>
-<body class="p-4">
+{% extends "base.html" %}
+{% block title %}hf-pull — Model detail{% endblock %}
+{% block body %}
   {# ModelDetailPage: per-file path, size, status, transfer path, progress, retries. #}
   <main
-    class="container"
+    class="container py-4"
     data-hf-status-root
     data-hf-status-url="/api/status?repo_id={{ repo_id|urlencode }}"
   >
-    <nav class="mb-3">
-      <a href="/">Models</a>
-      <span class="text-secondary"> · </span>
-      <a href="/settings">Settings</a>
-    </nav>
-    <h1>hf-pull</h1>
-    <p class="text-secondary">Model detail</p>
-    <p id="model-repo-id" data-repo-id="{{ repo_id }}">{{ repo_id }}</p>
+    <h1 class="h3">Model detail</h1>
+    <p id="model-repo-id" data-repo-id="{{ repo_id }}" class="mb-1">{{ repo_id }}</p>
     <p class="mb-3">
       <span
         data-hf-size
@@ -80,7 +67,4 @@
       </tbody>
     </table>
   </main>
-  <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
-  <script src="/static/app.js"></script>
-</body>
-</html>
+{% endblock %}

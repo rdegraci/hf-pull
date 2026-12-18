@@ -56,6 +56,16 @@ def _jinja_env() -> Environment:
     )
 
 
+class _FakeURL:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+
+class _FakeRequest:
+    def __init__(self, path: str = "/") -> None:
+        self.url = _FakeURL(path)
+
+
 def _inventory_mixed(repo_id: str, **kwargs: Any) -> list[RepoFile]:
     del repo_id, kwargs
     return [
@@ -322,10 +332,15 @@ def test_jinja_model_list_escapes_repo_names_and_exposes_status_targets(
     nasty = 'org/<script>alert(1)</script>"onclick="'
     store.ensure_model(nasty)
     rows = list_models(store=store, claims=claims)
-    html = _jinja_env().get_template("model_list.html").render(models=rows)
+    html = _jinja_env().get_template("model_list.html").render(
+        models=rows,
+        request=_FakeRequest("/"),
+    )
 
     assert 'id="create-model-form"' in html
     assert 'name="repo_id"' in html
+    assert 'class="navbar' in html
+    assert 'href="/settings"' in html
     assert 'data-hf-status-root' in html
     assert 'data-hf-status-url="/api/status"' in html
     assert "data-hf-size" in html
@@ -365,9 +380,12 @@ def test_jinja_model_detail_escapes_paths_and_shows_file_columns(
             repo_id=detail["repo_id"],
             files=detail["files"],
             model=detail,
+            request=_FakeRequest(f"/models/{detail['repo_id']}"),
         )
     )
 
+    assert 'class="navbar' in html
+    assert 'href="/settings"' in html
     assert 'id="update-model-form"' in html
     assert 'id="delete-model-form"' in html
     assert 'name="action" value="update"' in html

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}hf-pull{% endblock %}</title>
+  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  {% set path = request.url.path %}
+  <nav class="navbar navbar-expand-md bg-body-tertiary border-bottom" aria-label="Main">
+    <div class="container">
+      <a class="navbar-brand" href="/">hf-pull</a>
+      <button
+        class="navbar-toggler"
+        type="button"
+        data-bs-toggle="collapse"
+        data-bs-target="#hf-main-nav"
+        aria-controls="hf-main-nav"
+        aria-expanded="false"
+        aria-label="Toggle navigation"
+      >
+        <span class="navbar-toggler-icon"></span>
+      </button>
+      <div class="collapse navbar-collapse" id="hf-main-nav">
+        <ul class="navbar-nav me-auto mb-2 mb-md-0">
+          <li class="nav-item">
+            <a
+              class="nav-link{% if path == '/' or path.startswith('/models') %} active{% endif %}"
+              href="/"
+              {% if path == '/' or path.startswith('/models') %}aria-current="page"{% endif %}
+            >Models</a>
+          </li>
+          <li class="nav-item">
+            <a
+              class="nav-link{% if path.startswith('/settings') %} active{% endif %}"
+              href="/settings"
+              {% if path.startswith('/settings') %}aria-current="page"{% endif %}
+            >Settings</a>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </nav>
+  {% block body %}{% endblock %}
+  <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

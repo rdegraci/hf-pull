@@ -120,6 +120,10 @@ def test_settings_page_get_and_save(client: TestClient, app_dir: Path, tmp_path:
     assert page.status_code == 200
     assert "Download directory" in page.text
     assert "Settings" in page.text
+    assert 'class="navbar' in page.text
+    assert 'navbar-brand' in page.text
+    assert 'href="/"' in page.text
+    assert 'aria-current="page"' in page.text
     assert "super-secret" not in page.text
 
     dest = tmp_path / "from-ui"
@@ -173,4 +177,6 @@ def test_settings_page_validation_error(client: TestClient) -> None:
 def test_model_list_links_to_settings(client: TestClient) -> None:
     home = client.get("/")
     assert home.status_code == 200
+    assert 'class="navbar' in home.text
     assert 'href="/settings"' in home.text
+    assert "Models" in home.text

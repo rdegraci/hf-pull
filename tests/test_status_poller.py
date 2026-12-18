@@ -50,15 +50,32 @@ def _jinja_env() -> Environment:
     )
 
 
+class _FakeURL:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+
+class _FakeRequest:
+    def __init__(self, path: str = "/") -> None:
+        self.url = _FakeURL(path)
+
+
 def _render_model_list(models: list[dict]) -> str:
-    return _jinja_env().get_template("model_list.html").render(models=models)
+    return _jinja_env().get_template("model_list.html").render(
+        models=models,
+        request=_FakeRequest("/"),
+    )
 
 
 def _render_model_detail(repo_id: str, files: list[dict]) -> str:
     return (
         _jinja_env()
         .get_template("model_detail.html")
-        .render(repo_id=repo_id, files=files)
+        .render(
+            repo_id=repo_id,
+            files=files,
+            request=_FakeRequest(f"/models/{repo_id}"),
+        )
     )
 
 

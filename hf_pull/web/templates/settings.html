@@ -1,21 +1,9 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>hf-pull — Settings</title>
-  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
-  <link rel="stylesheet" href="/static/app.css">
-</head>
-<body class="p-4">
+{% extends "base.html" %}
+{% block title %}hf-pull — Settings{% endblock %}
+{% block body %}
   {# SettingsPage: all operator knobs; secrets never echoed back. #}
-  <main class="container" style="max-width: 40rem;">
-    <nav class="mb-3">
-      <a href="/">Models</a>
-      <span class="text-secondary"> · </span>
-      <span>Settings</span>
-    </nav>
-    <h1>Settings</h1>
+  <main class="container py-4 settings-page">
+    <h1 class="h3">Settings</h1>
     <p class="text-secondary">
       Operator knobs for hf-pull. Saved to the app directory
       (<code>{{ settings.app_dir }}</code>).
@@ -206,7 +194,4 @@
       </div>
     </form>
   </main>
-  <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
-  <script src="/static/app.js"></script>
-</body>
-</html>
+{% endblock %}

@@ -166,7 +166,9 @@ def test_application_functions(tmp_path):
 
 
 def test_ui_template_stubs_exist():
+    assert (PKG / "web" / "templates" / "base.html").is_file()
     assert (PKG / "web" / "templates" / "model_list.html").is_file()
+    assert (PKG / "web" / "templates" / "settings.html").is_file()
     assert (PKG / "web" / "templates" / "model_detail.html").is_file()
     js = (PKG / "web" / "static" / "app.js").read_text(encoding="utf-8")
     assert "function statusPoller" in js

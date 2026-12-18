@@ -1,26 +1,14 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>hf-pull — Models</title>
-  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
-  <link rel="stylesheet" href="/static/app.css">
-</head>
-<body class="p-4">
+{% extends "base.html" %}
+{% block title %}hf-pull — Models{% endblock %}
+{% block body %}
   {# ModelListPage: table + Create form; Size column shows live GB / downloading. #}
   <main
-    class="container"
+    class="container py-4"
     data-hf-status-root
     data-hf-status-url="/api/status"
   >
-    <nav class="mb-3">
-      <span>Models</span>
-      <span class="text-secondary"> · </span>
-      <a href="/settings">Settings</a>
-    </nav>
-    <h1>hf-pull</h1>
-    <p class="text-secondary">Model library</p>
+    <h1 class="h3">Model library</h1>
+    <p class="text-secondary">Create and monitor Hub model downloads.</p>
     <form id="create-model-form" method="post" action="/models" class="mb-4">
       <label for="repo_id" class="form-label">Hub repo ID</label>
       <div class="input-group">
@@ -67,7 +55,4 @@
       </tbody>
     </table>
   </main>
-  <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
-  <script src="/static/app.js"></script>
-</body>
-</html>
+{% endblock %}

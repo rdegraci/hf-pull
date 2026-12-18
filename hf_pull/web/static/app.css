@@ -1,5 +1,13 @@
 /* First-party styles for hf-pull */
 
+.navbar-brand {
+  font-weight: 600;
+}
+
+.settings-page {
+  max-width: 40rem;
+}
+
 #model-list [data-hf-size],
 #file-list [data-hf-progress],
 [data-hf-size] {
