@@ -337,6 +337,15 @@ def test_cancel_does_not_advance_percent_or_save_per_skipped_file(
     assert saves[-1] == f"verifying {len(SMALL) * 100 // total} %"
 
 
+def test_network_estimate_uses_slow_nas_rate() -> None:
+    from hf_pull.application.list_models import verify_estimate_label
+
+    # 510 GB at 15 MB/s is about 9 h 27 min, not the old 1 h 25 min.
+    label = verify_estimate_label(510_311_062_017, network=True)
+    assert label == "Up to about 9 h 27 min on a network drive"
+    assert verify_estimate_label(510_311_062_017, network=False).endswith("local disk")
+
+
 def test_interrupted_verify_is_reported_after_restart(
     store: DownloadStore,
 ) -> None:

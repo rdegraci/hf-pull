@@ -18,8 +18,9 @@ _KB = 1000
 _MB = 1000**2
 _GB = 1000**3
 
-# Rough read rates for the Verify time estimate (gigabit NAS vs local SSD).
-NETWORK_READ_BYTES_PER_SECOND = 100 * _MB
+# Slow-case read rates for the Verify time estimate. The network rate is
+# the 16 MB/s measured on the AFP NAS while a backup was running.
+NETWORK_READ_BYTES_PER_SECOND = 15 * _MB
 LOCAL_READ_BYTES_PER_SECOND = 1000 * _MB
 
 
