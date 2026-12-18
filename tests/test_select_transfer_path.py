@@ -76,3 +76,43 @@ def test_zero_or_negative_threshold_rejected():
         PathPolicy(threshold_bytes=0)
     with pytest.raises(ValueError, match="threshold_bytes"):
         PathPolicy(threshold_bytes=-1)
+
+
+def test_fractional_threshold_rejected_by_path_policy_and_overrides():
+    """Fractional overrides must not truncate and disagree on routing.
+
+    Historically ``select_transfer_path(..., threshold_bytes=1000.5)`` used
+    ``int(1000.5)`` → 1000 so a 1000-byte file became large_file, while
+    ``PathPolicy(threshold_bytes=1000.5)`` kept 1000.5 and routed that file to
+    http. Both entry points must reject the fractional count instead.
+    """
+    fractional = 1000.5
+
+    with pytest.raises(ValueError, match="whole number of bytes"):
+        PathPolicy(threshold_bytes=fractional)
+
+    with pytest.raises(ValueError, match="whole number of bytes"):
+        select_transfer_path(1000, threshold_bytes=fractional)
+
+    with pytest.raises(ValueError, match="whole number of bytes"):
+        select_transfer_path(1000, size_threshold_bytes=fractional)
+
+
+def test_whole_float_threshold_accepted_as_integer_bytes():
+    """A whole float such as 1000.0 is a valid byte threshold."""
+    policy = PathPolicy(threshold_bytes=1000.0)
+    assert policy.threshold_bytes == 1000
+    assert policy.select_path(999) == TRANSFER_PATH_HTTP
+    assert policy.select_path(1000) == TRANSFER_PATH_LARGE_FILE
+    assert select_transfer_path(999, threshold_bytes=1000.0) == TRANSFER_PATH_HTTP
+    assert (
+        select_transfer_path(1000, threshold_bytes=1000.0)
+        == TRANSFER_PATH_LARGE_FILE
+    )
+
+
+def test_boolean_threshold_rejected():
+    with pytest.raises(ValueError, match="threshold_bytes must be an integer"):
+        PathPolicy(threshold_bytes=True)
+    with pytest.raises(ValueError, match="threshold_bytes must be an integer"):
+        select_transfer_path(1, threshold_bytes=False)
