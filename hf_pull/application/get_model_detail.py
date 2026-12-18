@@ -99,11 +99,9 @@ def _file_rows_from_reconciled(
         if record is not None:
             progress_bytes = int(record.progress_bytes)
             retry_count = int(record.retry_count)
-            outcome = record.outcome
         else:
             progress_bytes = int(item.local_size)
             retry_count = 0
-            outcome = "complete" if item.status is FileStatus.COMPLETE else None
             if item.status is FileStatus.COMPLETE:
                 progress_bytes = expected
 
@@ -112,11 +110,9 @@ def _file_rows_from_reconciled(
             info = store.inspect_file(repo_id, path)
             progress_bytes = int(info.get("size", 0) or 0)
 
+        # Classification always comes from live reconcile (Hub + disk).
+        # Runner attempt outcomes stay separate for progress/retries only.
         status_value = item.status.value
-        if outcome == "failed":
-            status_value = "incomplete"
-        elif outcome == "complete":
-            status_value = FileStatus.COMPLETE.value
 
         files.append(
             {
