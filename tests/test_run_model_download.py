@@ -14,6 +14,7 @@ from hf_pull.application.run_model_download import (
     VerificationFailedError,
     get_download_state,
     is_download_active,
+    load_download_state,
     publish_verified_file,
     reset_download_states,
     run_model_download,
@@ -344,40 +345,69 @@ def test_retries_then_succeeds_and_clears_activity(tmp_path: Path) -> None:
     assert state.files["ok.bin"].retry_count == 2
 
 
-def test_restart_does_not_restore_stale_activity(tmp_path: Path) -> None:
+def test_restart_reloads_file_bookkeeping_not_activity(tmp_path: Path) -> None:
     store = DownloadStore(tmp_path / "downloads")
     store.ensure_model("org/restart")
+    tries = {"n": 0}
 
     def select_path(expected_size: int, **kwargs: Any) -> str:
         del expected_size, kwargs
-        return "http"
+        return "large_file"
 
     def transfer(*, destination: Path, expected_size: int, **kwargs: Any) -> None:
         del kwargs
+        tries["n"] += 1
         Path(destination).parent.mkdir(parents=True, exist_ok=True)
+        if tries["n"] < 3:
+            # Leave partial progress on disk before failing.
+            Path(destination).write_bytes(b"z" * 2)
+            raise RuntimeError("transient")
         Path(destination).write_bytes(b"z" * expected_size)
 
-    def verify(**kwargs: Any) -> bool:
+    def verify(*, path: Path, expected_size: int, **kwargs: Any) -> bool:
         del kwargs
-        return True
+        return Path(path).is_file() and Path(path).stat().st_size == expected_size
 
     run_model_download(
         "org/restart",
         store=store,
-        queue=[_item("a.bin", 1)],
-        max_retries=0,
+        queue=[_item("a.bin", 8)],
+        max_retries=5,
+        backoff_seconds=0.01,
         select_path=select_path,
         transfer=transfer,
         verify=verify,
         sleep=lambda _s: None,
     )
-    assert get_download_state("org/restart") is not None
+    before = get_download_state("org/restart")
+    assert before is not None
+    assert before.active is False
+    assert before.files["a.bin"].transfer_path == "large_file"
+    assert before.files["a.bin"].progress_bytes == 8
+    assert before.files["a.bin"].retry_count == 2
+    assert before.files["a.bin"].outcome == "complete"
     assert not is_download_active("org/restart")
 
-    # Simulate process restart: in-memory activity/registry is gone.
+    # Simulate process restart: live claims and in-memory registry are gone.
     reset_download_states()
     assert get_download_state("org/restart") is None
     assert not is_download_active("org/restart")
+
+    # Durable bookkeeping reloads; live activity does not.
+    reloaded = load_download_state("org/restart", store)
+    assert reloaded is not None
+    assert reloaded.active is False
+    assert not is_download_active("org/restart")
+    record = reloaded.files["a.bin"]
+    assert record.transfer_path == "large_file"
+    assert record.progress_bytes == 8
+    assert record.retry_count == 2
+    assert record.outcome == "complete"
+
+    via_get = get_download_state("org/restart", store=store)
+    assert via_get is not None
+    assert via_get.active is False
+    assert via_get.files["a.bin"].outcome == "complete"
 
 
 def test_logs_path_choice_without_secrets(

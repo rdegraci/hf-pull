@@ -53,7 +53,7 @@ def list_models(**kwargs: Any) -> list[dict[str, Any]]:
     for repo_id in store.list_repo_ids():
         size_bytes = int(store.local_size(repo_id))
         active = _model_is_active(repo_id, claims=claims)
-        state = get_download_state(repo_id)
+        state = get_download_state(repo_id, store=store)
         rows.append(
             {
                 "repo_id": repo_id,
