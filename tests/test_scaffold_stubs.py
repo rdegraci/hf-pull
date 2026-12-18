@@ -71,8 +71,8 @@ def test_domain_types_and_policy_stubs():
     item = WorkItem(file=file, status=FileStatus.MISSING)
     assert item.status is FileStatus.MISSING
     assert FileStatus.COMPLETE.value == "complete"
-    with pytest.raises(NotImplementedError):
-        PathPolicy().select_path(1)
+    # PathPolicy is implemented: sub-threshold files select Xet-disabled HTTP.
+    assert PathPolicy().select_path(1) == "http"
     with pytest.raises(NotImplementedError):
         HangDetector(60.0).is_hung([])
     # Verification is implemented: missing path fails size check (no raise).
@@ -137,8 +137,11 @@ def test_application_functions_are_callables_and_raise():
 
     assert inventory_repo.inventory_repo("org/model", client=_EmptyHub()) == []
 
+    # select_transfer_path is implemented — default threshold → HTTP for small files.
+    assert callable(select_transfer_path.select_transfer_path)
+    assert select_transfer_path.select_transfer_path(1) == "http"
+
     modules = [
-        select_transfer_path.select_transfer_path,
         transfer_one_file.transfer_one_file,
         watch_for_hang.watch_for_hang,
         verify_file.verify_file,
@@ -160,8 +163,6 @@ def test_application_functions_are_callables_and_raise():
                 )
             elif fn is watch_for_hang.watch_for_hang:
                 fn(path=Path("/tmp/a.bin"))
-            elif fn is select_transfer_path.select_transfer_path:
-                fn(1)
             elif fn is list_models.list_models:
                 fn()
             else:
