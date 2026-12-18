@@ -132,6 +132,56 @@ def test_call_ordering_largest_first_select_transfer_verify_publish(
         assert record.transfer_path in {"http", "large_file"}
 
 
+def test_live_progress_updates_during_transfer(tmp_path: Path) -> None:
+    """Hang-watch on_progress must refresh the file record mid-attempt so the
+    UI can show intermediate percents before the transfer returns."""
+    store = DownloadStore(tmp_path / "downloads")
+    store.ensure_model("org/live")
+    snapshots: list[int] = []
+
+    def select_path(expected_size: int, **kwargs: Any) -> str:
+        del expected_size, kwargs
+        return "http"
+
+    def transfer(
+        *,
+        destination: Path,
+        expected_size: int,
+        on_progress: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        del kwargs
+        for nbytes in (2, 5, 8, expected_size):
+            if on_progress is not None:
+                on_progress(nbytes)
+            state = get_download_state("org/live", store=store)
+            assert state is not None
+            snapshots.append(int(state.files["a.bin"].progress_bytes))
+        Path(destination).parent.mkdir(parents=True, exist_ok=True)
+        Path(destination).write_bytes(b"x" * expected_size)
+
+    def verify(*, path: Path, expected_size: int, **kwargs: Any) -> bool:
+        del kwargs
+        return Path(path).is_file() and Path(path).stat().st_size == expected_size
+
+    run_model_download(
+        "org/live",
+        store=store,
+        queue=[_item("a.bin", 10)],
+        max_retries=0,
+        select_path=select_path,
+        transfer=transfer,
+        verify=verify,
+        sleep=lambda _s: None,
+    )
+
+    assert snapshots == [2, 5, 8, 10]
+    final = get_download_state("org/live", store=store)
+    assert final is not None
+    assert final.files["a.bin"].progress_bytes == 10
+    assert final.files["a.bin"].outcome == "complete"
+
+
 def test_file_revision_is_passed_to_transfer(tmp_path: Path) -> None:
     """Inventory pins a commit SHA on each RepoFile; transfer must receive it
     instead of a mutable ref like ``main`` (HttpTransfer rejects those)."""

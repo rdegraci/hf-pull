@@ -11,17 +11,29 @@ from hf_pull.application.run_model_download import (
 )
 from hf_pull.application.transfer_claims import ClaimKind, TransferClaims
 
-# Decimal (SI) gigabyte for Size-column labels: N.NNN GB.
+# Decimal (SI) units for Size-column labels: KB / MB / GB.
+_KB = 1000
+_MB = 1000**2
 _GB = 1000**3
 
 
 def format_size_gb(size_bytes: int) -> str:
-    """Format on-disk bytes as decimal ``N.NNN GB`` for the Size column."""
-    return f"{max(0, int(size_bytes)) / _GB:.3f} GB"
+    """Format on-disk bytes for the Size column.
+
+    Uses decimal (SI) units: ``KB`` below 1 MB, ``MB`` below 1 GB, else ``GB``.
+    Values are shown to three decimal places (e.g. ``512.000 KB``).
+    """
+    n = max(0, int(size_bytes))
+    if n < _MB:
+        return f"{n / _KB:.3f} KB"
+    if n < _GB:
+        return f"{n / _MB:.3f} MB"
+    return f"{n / _GB:.3f} GB"
 
 
 def size_label_for(repo_id: str, size_bytes: int, *, active: bool) -> str:
-    """Idle: on-disk GB. Active: append `` downloading``."""
+    """Idle: on-disk size. Active: append `` downloading``."""
+    del repo_id  # reserved for callers that key labels by repo
     label = format_size_gb(size_bytes)
     if active:
         return f"{label} downloading"

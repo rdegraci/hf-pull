@@ -302,132 +302,254 @@ function formatErrorDetail(detail) {
   return String(detail);
 }
 
+function _queryParam(search, name) {
+  if (search == null) {
+    return null;
+  }
+  var text = String(search);
+  if (text.charAt(0) === "?") {
+    text = text.slice(1);
+  }
+  if (!text) {
+    return null;
+  }
+  var parts = text.split("&");
+  var i;
+  for (i = 0; i < parts.length; i++) {
+    var pair = parts[i];
+    var eq = pair.indexOf("=");
+    var key = eq >= 0 ? pair.slice(0, eq) : pair;
+    var value = eq >= 0 ? pair.slice(eq + 1) : "";
+    try {
+      key = decodeURIComponent(key.replace(/\+/g, " "));
+      value = decodeURIComponent(value.replace(/\+/g, " "));
+    } catch (_err) {
+      continue;
+    }
+    if (key === name) {
+      return value;
+    }
+  }
+  return null;
+}
+
 /**
- * Intercept forms marked data-hf-action-form: POST via fetch, follow
- * success redirects, and show #hf-error-modal on 4xx/5xx JSON errors
- * (e.g. Update while a transfer claim is already held).
+ * After a normal form POST redirect, the server may attach ``?error=...``.
+ * Show that message in the shared error modal and strip it from the URL.
  */
-function wireActionForms(doc, options) {
+function showErrorFromQuery(doc, options) {
   var opts = options || {};
   var documentRef = doc || (typeof document !== "undefined" ? document : null);
-  if (!documentRef || typeof documentRef.querySelectorAll !== "function") {
-    return;
-  }
-  var fetchImpl =
-    opts.fetch || (typeof fetch !== "undefined" ? fetch : null);
-  var showError = opts.showErrorModal || showErrorModal;
   var locationRef =
     opts.location ||
     (typeof window !== "undefined" ? window.location : null);
-  var forms = documentRef.querySelectorAll("[data-hf-action-form]");
-  var fi;
-  for (fi = 0; fi < forms.length; fi++) {
-    (function (form) {
-      if (!form || typeof form.addEventListener !== "function") {
-        return;
-      }
-      if (form.getAttribute("data-hf-action-wired") === "1") {
-        return;
-      }
-      form.setAttribute("data-hf-action-wired", "1");
-      form.addEventListener("submit", function (event) {
-        if (!fetchImpl) {
-          return;
-        }
-        event.preventDefault();
-        var confirmMsg = form.getAttribute("data-hf-confirm");
-        if (confirmMsg) {
-          var confirmFn =
-            opts.confirm ||
-            (typeof window !== "undefined" ? window.confirm : null);
-          if (typeof confirmFn === "function" && !confirmFn(confirmMsg)) {
-            return;
-          }
-        }
-        var action = form.getAttribute("action") || "";
-        var method = (form.getAttribute("method") || "post").toUpperCase();
-        var formData = new FormData(form);
-        var submitter = event.submitter;
-        if (
-          submitter &&
-          submitter.name &&
-          typeof formData.append === "function"
-        ) {
-          formData.append(submitter.name, submitter.value);
-        }
-
-        Promise.resolve(
-          fetchImpl(action, {
-            method: method,
-            body: formData,
-            credentials: "same-origin",
-            redirect: "manual",
-            headers: { Accept: "application/json" },
-          })
-        )
-          .then(function (response) {
-            if (!response) {
-              showError("Request failed.", { document: documentRef });
-              return;
-            }
-            // Success redirects (303) or opaque filtered redirects.
-            if (
-              response.status === 0 ||
-              response.type === "opaqueredirect" ||
-              (response.status >= 300 && response.status < 400)
-            ) {
-              var next =
-                response.headers &&
-                typeof response.headers.get === "function"
-                  ? response.headers.get("Location")
-                  : null;
-              if (locationRef) {
-                if (next) {
-                  locationRef.href = next;
-                } else if (typeof locationRef.reload === "function") {
-                  locationRef.reload();
-                }
-              }
-              return;
-            }
-            if (response.ok) {
-              if (locationRef && typeof locationRef.reload === "function") {
-                locationRef.reload();
-              }
-              return;
-            }
-            return Promise.resolve(
-              typeof response.json === "function"
-                ? response.json()
-                : Promise.resolve(null)
-            )
-              .catch(function () {
-                return null;
-              })
-              .then(function (payload) {
-                var detail =
-                  payload && Object.prototype.hasOwnProperty.call(payload, "detail")
-                    ? payload.detail
-                    : null;
-                showError(formatErrorDetail(detail), {
-                  document: documentRef,
-                  title: response.status === 409 ? "Cannot continue" : "Error",
-                });
-              });
-          })
-          .catch(function () {
-            showError("Request failed.", { document: documentRef });
-          });
-      });
-    })(forms[fi]);
+  var historyRef =
+    opts.history ||
+    (typeof window !== "undefined" ? window.history : null);
+  if (!locationRef || typeof locationRef.search !== "string") {
+    return false;
   }
+  var raw = _queryParam(locationRef.search, "error");
+  if (raw == null || raw === "") {
+    return false;
+  }
+  var title = _queryParam(locationRef.search, "error_title") || "Cannot continue";
+  showErrorModal(raw, {
+    document: documentRef,
+    title: title,
+    bootstrap: opts.bootstrap,
+  });
+  if (
+    historyRef &&
+    typeof historyRef.replaceState === "function" &&
+    typeof locationRef.pathname === "string"
+  ) {
+    historyRef.replaceState(null, "", locationRef.pathname);
+  }
+  return true;
+}
+
+/**
+ * Open a model detail panel in #model-detail-modal (list page Open button).
+ * Loads server-rendered HTML from ``/models/{repo}?panel=1``.
+ */
+function wireOpenModelModal(doc, options) {
+  var opts = options || {};
+  var documentRef = doc || (typeof document !== "undefined" ? document : null);
+  if (!documentRef || typeof documentRef.addEventListener !== "function") {
+    return null;
+  }
+  var modalEl = documentRef.getElementById("model-detail-modal");
+  var bodyEl = documentRef.getElementById("model-detail-modal-body");
+  var titleEl = documentRef.getElementById("model-detail-modal-title");
+  if (!modalEl || !bodyEl) {
+    return null;
+  }
+
+  var fetchImpl =
+    opts.fetch || (typeof fetch !== "undefined" ? fetch : null);
+  var bootstrapApi =
+    opts.bootstrap ||
+    (typeof window !== "undefined" ? window.bootstrap : null);
+  var panelPoller = null;
+
+  function stopPanelPoller() {
+    if (panelPoller && typeof panelPoller.stop === "function") {
+      panelPoller.stop();
+    }
+    panelPoller = null;
+  }
+
+  function showModal() {
+    var ModalCtor = bootstrapApi && bootstrapApi.Modal;
+    if (ModalCtor && typeof ModalCtor.getOrCreateInstance === "function") {
+      ModalCtor.getOrCreateInstance(modalEl).show();
+      return;
+    }
+    if (ModalCtor) {
+      new ModalCtor(modalEl).show();
+    }
+  }
+
+  function openModel(repoId) {
+    var normalized = String(repoId || "").trim();
+    if (!normalized || !fetchImpl) {
+      return;
+    }
+    if (titleEl) {
+      titleEl.textContent = normalized;
+    }
+    bodyEl.textContent = "";
+    var loading = documentRef.createElement("p");
+    loading.className = "text-secondary mb-0";
+    loading.textContent = "Loading…";
+    bodyEl.appendChild(loading);
+    showModal();
+
+    // Preserve ``/`` between org and model; encode each path segment.
+    var url =
+      "/models/" +
+      normalized
+        .split("/")
+        .map(function (part) {
+          return encodeURIComponent(part);
+        })
+        .join("/") +
+      "?panel=1";
+
+    Promise.resolve(
+      fetchImpl(url, {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { Accept: "text/html" },
+      })
+    )
+      .then(function (response) {
+        if (!response || !response.ok) {
+          throw new Error("failed to load model detail");
+        }
+        return response.text();
+      })
+      .then(function (html) {
+        stopPanelPoller();
+        bodyEl.innerHTML = html;
+        var root = bodyEl.querySelector("[data-hf-status-root]");
+        var statusUrl =
+          (root && root.getAttribute("data-hf-status-url")) ||
+          "/api/status?repo_id=" + encodeURIComponent(normalized);
+        panelPoller = statusPoller({
+          url: statusUrl,
+          root: bodyEl,
+          fetch: fetchImpl,
+        }).start();
+      })
+      .catch(function () {
+        stopPanelPoller();
+        bodyEl.textContent = "";
+        var err = documentRef.createElement("p");
+        err.className = "text-danger mb-0";
+        err.textContent = "Could not load model detail.";
+        bodyEl.appendChild(err);
+        showErrorModal("Could not load model detail for " + normalized + ".", {
+          document: documentRef,
+          title: "Error",
+          bootstrap: bootstrapApi,
+        });
+      });
+  }
+
+  documentRef.addEventListener("click", function (event) {
+    var target = event.target;
+    if (!target || typeof target.closest !== "function") {
+      return;
+    }
+    var button = target.closest("[data-hf-open-model]");
+    if (!button) {
+      return;
+    }
+    event.preventDefault();
+    openModel(button.getAttribute("data-hf-open-model"));
+  });
+
+  modalEl.addEventListener("hidden.bs.modal", function () {
+    stopPanelPoller();
+  });
+
+  return { openModel: openModel, stopPanelPoller: stopPanelPoller };
+}
+
+function openModelFromQuery(doc, openApi, options) {
+  var opts = options || {};
+  var locationRef =
+    opts.location ||
+    (typeof window !== "undefined" ? window.location : null);
+  var historyRef =
+    opts.history ||
+    (typeof window !== "undefined" ? window.history : null);
+  if (!openApi || typeof openApi.openModel !== "function" || !locationRef) {
+    return false;
+  }
+  var repoId = _queryParam(locationRef.search, "open");
+  if (!repoId) {
+    return false;
+  }
+  openApi.openModel(repoId);
+  if (
+    historyRef &&
+    typeof historyRef.replaceState === "function" &&
+    typeof locationRef.pathname === "string"
+  ) {
+    // Keep error= for showErrorFromQuery; drop only open=.
+    var search = String(locationRef.search || "");
+    if (search.charAt(0) === "?") {
+      search = search.slice(1);
+    }
+    var kept = [];
+    var parts = search ? search.split("&") : [];
+    var i;
+    for (i = 0; i < parts.length; i++) {
+      if (parts[i].indexOf("open=") === 0) {
+        continue;
+      }
+      if (parts[i]) {
+        kept.push(parts[i]);
+      }
+    }
+    var next = locationRef.pathname + (kept.length ? "?" + kept.join("&") : "");
+    historyRef.replaceState(null, "", next);
+  }
+  return true;
 }
 
 if (typeof document !== "undefined" && document.addEventListener) {
   document.addEventListener("DOMContentLoaded", function () {
     startStatusPollerFromDom(document);
     wireCreateModelModal(document);
-    wireActionForms(document);
+    var openApi = wireOpenModelModal(document);
+    // Consume open= before error handling so both can appear together
+    // (e.g. Update conflict returns ``/?open=repo&error=...``).
+    openModelFromQuery(document, openApi);
+    showErrorFromQuery(document);
   });
 }
 
@@ -437,5 +559,7 @@ if (typeof window !== "undefined") {
   window.wireCreateModelModal = wireCreateModelModal;
   window.showErrorModal = showErrorModal;
   window.formatErrorDetail = formatErrorDetail;
-  window.wireActionForms = wireActionForms;
+  window.showErrorFromQuery = showErrorFromQuery;
+  window.wireOpenModelModal = wireOpenModelModal;
+  window.openModelFromQuery = openModelFromQuery;
 }

@@ -35,9 +35,19 @@ def test_local_dir_for_aligns_nested_paths(tmp_path: Path) -> None:
     assert local_dir_for(dest, "weights/a.bin") == tmp_path
 
 
+def test_local_dir_for_accepts_orchestrator_part_staging(tmp_path: Path) -> None:
+    """run_model_download passes ``<remote>.part`` as the transfer destination."""
+    staged = tmp_path / "pytorch_model.bin.part"
+    assert local_dir_for(staged, "pytorch_model.bin") == tmp_path
+    nested = tmp_path / "weights" / "a.bin.part"
+    assert local_dir_for(nested, "weights/a.bin") == tmp_path
+
+
 def test_local_dir_for_rejects_misaligned_destination(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="does not end with remote_path"):
         local_dir_for(tmp_path / "a.bin", "weights/a.bin")
+    with pytest.raises(ValueError, match="does not end with remote_path"):
+        local_dir_for(tmp_path / "a.bin.part", "weights/a.bin")
 
 
 def test_resolve_staged_artifact_prefers_growing_incomplete(tmp_path: Path) -> None:

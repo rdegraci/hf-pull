@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, Form, HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -81,6 +81,20 @@ def _require_same_origin(request: Request) -> None:
         )
 
 
+def _error_redirect(path: str, message: str, *, title: str = "Cannot continue") -> RedirectResponse:
+    """Redirect to an HTML page with ``?error=`` for the shared error modal.
+
+    Prefer this over raising HTTPException for browser form posts so the
+    operator never lands on a raw JSON error body.
+    """
+    query = f"error={quote(str(message), safe='')}&error_title={quote(title, safe='')}"
+    sep = "&" if "?" in path else "?"
+    return RedirectResponse(
+        url=f"{path}{sep}{query}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
 def create_app(
     *,
     store: Any | None = None,
@@ -142,7 +156,12 @@ def create_app(
         )
 
     @app.get("/models/{repo_id:path}", response_class=HTMLResponse)
-    def model_detail_page(request: Request, repo_id: str) -> HTMLResponse:
+    def model_detail_page(
+        request: Request,
+        repo_id: str,
+        panel: str | None = None,
+    ) -> HTMLResponse:
+        want_panel = str(panel or "").strip().lower() in {"1", "true", "yes"}
         try:
             detail = app_get_model_detail(
                 repo_id,
@@ -151,19 +170,33 @@ def create_app(
                 inventory=inventory,
                 reconcile=reconcile,
             )
-        except ModelNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
+        except ModelNotFoundError:
+            # Missing/deleted models should not dump JSON in the browser —
+            # send the operator back to the library list.
+            if want_panel:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"No library row for {repo_id!r}",
+                )
+            return RedirectResponse(
+                url="/",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+        context = {
+            "repo_id": detail["repo_id"],
+            "files": detail["files"],
+            "model": detail,
+        }
+        if want_panel:
+            return templates.TemplateResponse(
+                request,
+                "model_detail_panel.html",
+                context,
+            )
         return templates.TemplateResponse(
             request,
             "model_detail.html",
-            {
-                "repo_id": detail["repo_id"],
-                "files": detail["files"],
-                "model": detail,
-            },
+            context,
         )
 
     @app.post("/models")
@@ -181,10 +214,7 @@ def create_app(
         try:
             app_create_model(normalized, **_command_kwargs())
         except TransferClaimError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=str(exc),
-            ) from exc
+            return _error_redirect("/", str(exc))
         # Stay on the model library; the new row appears there (download starts
         # in the background). Do not open the detail page.
         return RedirectResponse(
@@ -198,26 +228,25 @@ def create_app(
         repo_id: str,
         action: str = Form(...),
         confirmed: str | None = Form(None),
+        ui: str | None = Form(None),
     ) -> Response:
         _require_same_origin(request)
         action_name = action.strip().lower()
         kwargs = _command_kwargs()
+        detail_path = f"/models/{repo_id}"
+        from_modal = str(ui or "").strip().lower() == "modal"
+        list_open = f"/?open={quote(repo_id, safe='')}"
+        stay_path = list_open if from_modal else detail_path
 
         if action_name == "update":
             try:
                 app_update_model(repo_id, **kwargs)
             except ModelNotFoundError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=str(exc),
-                ) from exc
+                return _error_redirect("/", str(exc), title="Model not found")
             except TransferClaimError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=str(exc),
-                ) from exc
+                return _error_redirect(stay_path, str(exc))
             return RedirectResponse(
-                url=f"/models/{repo_id}",
+                url=stay_path,
                 status_code=status.HTTP_303_SEE_OTHER,
             )
 
@@ -241,28 +270,20 @@ def create_app(
                     confirmed=is_confirmed,
                 )
             except DeleteNotConfirmedError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=str(exc),
-                ) from exc
+                return _error_redirect(stay_path, str(exc), title="Error")
             except ModelNotFoundError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=str(exc),
-                ) from exc
+                return _error_redirect("/", str(exc), title="Model not found")
             except ModelBusyError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=str(exc),
-                ) from exc
+                return _error_redirect(stay_path, str(exc))
             return RedirectResponse(
                 url="/",
                 status_code=status.HTTP_303_SEE_OTHER,
             )
 
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown action {action!r}",
+        return _error_redirect(
+            stay_path,
+            f"Unknown action {action!r}",
+            title="Error",
         )
 
     @app.get("/settings", response_class=HTMLResponse)

@@ -82,6 +82,7 @@
     </div>
   </div>
   <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
-  <script src="/static/app.js"></script>
+  {# Cache-bust when action-form JS changes so browsers do not keep a broken intercept. #}
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

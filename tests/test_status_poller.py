@@ -134,16 +134,94 @@ def test_app_js_served_and_defines_status_poller():
     js = APP_JS.read_text(encoding="utf-8")
     assert "function statusPoller" in js
     assert "function showErrorModal" in js
-    assert "function wireActionForms" in js
+    assert "function showErrorFromQuery" in js
+    assert "function wireOpenModelModal" in js
     assert "function formatErrorDetail" in js
+    assert "function wireActionForms" not in js
     assert "NotImplemented" not in js
     assert "textContent" in js
-    assert "innerHTML" not in js
+    # StatusPoller must keep using textContent; the only innerHTML is the
+    # Open-modal panel inject of same-origin Jinja HTML.
+    assert "el.textContent = text" in js or "el.textContent=text" in js.replace(
+        " ", ""
+    )
+    assert js.count("innerHTML") == 1
     with TestClient(create_app()) as client:
         response = client.get("/static/app.js")
     assert response.status_code == 200
     assert "function statusPoller" in response.text
     assert "function showErrorModal" in response.text
+
+
+def test_show_error_from_query_via_jsc():
+    jsc = _jsc_path()
+    app_js = APP_JS.read_text(encoding="utf-8")
+    harness = f"""
+var __shown = null;
+var __replaced = null;
+var modalEl = {{ id: "hf-error-modal" }};
+var bodyEl = {{ textContent: "" }};
+var titleEl = {{ textContent: "" }};
+var document = {{
+  getElementById: function (id) {{
+    if (id === "hf-error-modal") {{ return modalEl; }}
+    if (id === "hf-error-modal-body") {{ return bodyEl; }}
+    if (id === "hf-error-modal-title") {{ return titleEl; }}
+    return null;
+  }},
+}};
+var window = {{
+  bootstrap: {{
+    Modal: {{
+      getOrCreateInstance: function (el) {{
+        return {{
+          show: function () {{
+            __shown = {{
+              body: bodyEl.textContent,
+              title: titleEl.textContent,
+            }};
+          }},
+        }};
+      }},
+    }},
+  }},
+}};
+{app_js}
+var shown = showErrorFromQuery(document, {{
+  location: {{
+    search: "?error=transfer%20already%20active&error_title=Cannot%20continue",
+    pathname: "/models/org/m",
+  }},
+  history: {{
+    replaceState: function (_s, _t, path) {{
+      __replaced = path;
+    }},
+  }},
+  bootstrap: window.bootstrap,
+}});
+var __results = {{
+  shownFlag: shown,
+  body: __shown && __shown.body,
+  title: __shown && __shown.title,
+  replaced: __replaced,
+}};
+print(JSON.stringify(__results));
+"""
+    completed = subprocess.run(
+        [str(jsc), "-e", harness],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, (
+        f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+    )
+    lines = [line for line in completed.stdout.splitlines() if line.strip()]
+    payload = json.loads(lines[-1])
+    assert payload["shownFlag"] is True
+    assert "transfer already active" in payload["body"]
+    assert payload["title"] == "Cannot continue"
+    assert payload["replaced"] == "/models/org/m"
 
 
 def test_format_error_detail_and_show_error_modal_via_jsc():

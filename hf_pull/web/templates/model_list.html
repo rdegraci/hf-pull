@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}hf-pull — Models{% endblock %}
 {% block body %}
-  {# ModelListPage: Create opens modal; Size column shows live GB / downloading. #}
+  {# ModelListPage: Create opens modal; Size column shows KB/MB/GB + downloading. #}
   <main
     class="container py-4"
     data-hf-status-root
@@ -43,7 +43,13 @@
             >{{ model.size_label }}</span>
           </td>
           <td>
-            <a class="btn btn-sm btn-secondary" href="/models/{{ model.repo_id }}">Open</a>
+            <button
+              type="button"
+              class="btn btn-sm btn-secondary"
+              data-hf-open-model="{{ model.repo_id }}"
+            >
+              Open
+            </button>
           </td>
         </tr>
         {% else %}
@@ -57,6 +63,31 @@
 
   <div
     class="modal fade"
+    id="model-detail-modal"
+    tabindex="-1"
+    aria-labelledby="model-detail-modal-title"
+    aria-hidden="true"
+  >
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title fs-5" id="model-detail-modal-title">Model detail</h2>
+          <button
+            type="button"
+            class="btn-close"
+            data-bs-dismiss="modal"
+            aria-label="Close"
+          ></button>
+        </div>
+        <div class="modal-body" id="model-detail-modal-body">
+          <p class="text-secondary mb-0" data-hf-open-placeholder>Select a model to inspect.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div
+    class="modal fade"
     id="create-model-modal"
     tabindex="-1"
     aria-labelledby="create-model-modal-title"
@@ -64,7 +95,7 @@
   >
     <div class="modal-dialog">
       <div class="modal-content">
-        <form id="create-model-form" method="post" action="/models" data-hf-action-form>
+        <form id="create-model-form" method="post" action="/models">
           <div class="modal-header">
             <h2 class="modal-title fs-5" id="create-model-modal-title">Create model</h2>
             <button

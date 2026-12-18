@@ -64,9 +64,11 @@ class HttpTransferError(RuntimeError):
 
 
 def local_dir_for(destination: Path, remote_path: str) -> Path:
-    """Return ``local_dir`` such that ``local_dir / remote_path == destination``.
+    """Return ``local_dir`` such that ``local_dir / remote_path`` is the final file.
 
-    Raises ``ValueError`` when ``destination`` does not align with ``remote_path``.
+    ``destination`` may be the final path (``.../remote_path``) or the
+    orchestrator's staged sibling (``.../remote_path.part``). Raises
+    ``ValueError`` when ``destination`` does not align with ``remote_path``.
     """
     destination = Path(destination)
     remote = Path(remote_path)
@@ -75,13 +77,18 @@ def local_dir_for(destination: Path, remote_path: str) -> Path:
     if not remote.parts:
         raise ValueError("remote_path must not be empty")
 
+    # run_model_download stages as ``<final_name>.part`` beside the final path.
+    aligned = destination
+    if destination.suffix == ".part" and destination.stem == remote.name:
+        aligned = destination.with_name(destination.stem)
+
     n = len(remote.parts)
-    if len(destination.parts) < n or destination.parts[-n:] != remote.parts:
+    if len(aligned.parts) < n or aligned.parts[-n:] != remote.parts:
         raise ValueError(
             f"destination {destination} does not end with remote_path {remote_path!r}"
         )
 
-    local_dir = destination
+    local_dir = aligned
     for _ in remote.parts:
         local_dir = local_dir.parent
     return local_dir

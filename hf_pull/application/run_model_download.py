@@ -530,8 +530,22 @@ def _process_work_item(
             # Prefer the inventory-pinned commit SHA on the work item so
             # HttpTransfer never sees a mutable ref like "main".
             transfer_kwargs = dict(kwargs)
+            transfer_kwargs.pop("on_progress", None)
             if item.file.revision:
                 transfer_kwargs["revision"] = item.file.revision
+
+            def on_progress(nbytes: int) -> None:
+                # Hang-watch samples feed the durable/UI progress record so
+                # StatusPoller can show intermediate percents (20 %, 50 %, …)
+                # instead of jumping from 0 % to 100 % when the attempt ends.
+                n = max(0, int(nbytes))
+                if expected_size > 0:
+                    n = min(n, expected_size)
+                if n <= record.progress_bytes:
+                    return
+                record.progress_bytes = n
+                _update_file_record(repo_id, record, store=store)
+
             transfer(
                 repo_id=repo_id,
                 relative_path=relative_path,
@@ -539,9 +553,12 @@ def _process_work_item(
                 destination=staged,
                 expected_size=expected_size,
                 digest=digest,
+                on_progress=on_progress,
                 **transfer_kwargs,
             )
-            record.progress_bytes = _progress_bytes(staged)
+            record.progress_bytes = max(
+                record.progress_bytes, _progress_bytes(staged)
+            )
             _update_file_record(repo_id, record, store=store)
 
             ok = bool(

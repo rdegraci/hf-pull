@@ -123,6 +123,18 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
         assert "done.bin" in detail.text
         assert "gap.bin" in detail.text
 
+        panel = client.get("/models/org/smoke", params={"panel": "1"})
+        assert panel.status_code == 200
+        assert "navbar" not in panel.text
+        assert 'name="ui" value="modal"' in panel.text
+        assert "done.bin" in panel.text
+        assert "gap.bin" in panel.text
+
+        home = client.get("/")
+        assert home.status_code == 200
+        assert 'id="model-detail-modal"' in home.text
+        assert 'data-hf-open-model="org/smoke"' in home.text
+
         status = client.get("/api/status")
         assert status.status_code == 200
         payload = status.json()
@@ -145,6 +157,16 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
             follow_redirects=False,
         )
         assert updated.status_code == 303
+        assert updated.headers["location"] == "/models/org/smoke"
+        assert seen_queues[-1] == ["gap.bin"]
+
+        updated_modal = client.post(
+            "/models/org/smoke",
+            data={"action": "update", "ui": "modal"},
+            follow_redirects=False,
+        )
+        assert updated_modal.status_code == 303
+        assert updated_modal.headers["location"] == "/?open=org%2Fsmoke"
         assert seen_queues[-1] == ["gap.bin"]
 
         # Destructive commands stay off GET.
@@ -156,7 +178,9 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
             data={"action": "delete", "confirmed": "false"},
             follow_redirects=False,
         )
-        assert rejected.status_code == 400
+        assert rejected.status_code == 303
+        assert rejected.headers["location"].startswith("/models/org/smoke?")
+        assert "error=" in rejected.headers["location"]
         assert store.has_model("org/smoke")
 
         deleted = client.post(
@@ -167,6 +191,14 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
         assert deleted.status_code == 303
         assert deleted.headers["location"] == "/"
         assert not store.has_model("org/smoke")
+
+        # Detail GET after delete must not dump JSON — send operator home.
+        missing = client.get(
+            "/models/org/smoke",
+            follow_redirects=False,
+        )
+        assert missing.status_code == 303
+        assert missing.headers["location"] == "/"
 
 
 def test_cross_origin_post_rejected(
