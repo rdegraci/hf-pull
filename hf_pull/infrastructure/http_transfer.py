@@ -8,9 +8,10 @@ import hashlib
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import IO, Sequence
 
 # Hub reads this at import time; the worker process must set it before import.
 ENV_DISABLE_XET = "HF_HUB_DISABLE_XET"
@@ -131,10 +132,12 @@ def download_one_file(
 class HttpTransferHandle:
     """Exit/termination handle for one isolated HTTP transfer worker."""
 
-    _process: subprocess.Popen[str]
+    _process: subprocess.Popen[bytes]
     destination: Path
     local_dir: Path
     remote_path: str
+    # Captures worker stderr without a pipe buffer; see ``HttpTransfer.start``.
+    _stderr_file: IO[bytes] | None = field(default=None, repr=False)
 
     @property
     def staged_path(self) -> Path:
@@ -172,11 +175,13 @@ class HttpTransferHandle:
             self._process.kill()
 
     def stderr_text(self) -> str:
-        """Read remaining stderr (after the process has exited)."""
-        if self._process.stderr is None:
+        """Return captured worker stderr (safe after the process has exited)."""
+        if self._stderr_file is None:
             return ""
         try:
-            return self._process.stderr.read()
+            self._stderr_file.flush()
+            self._stderr_file.seek(0)
+            return self._stderr_file.read().decode("utf-8", errors="replace")
         except (OSError, ValueError):
             return ""
 
@@ -270,6 +275,11 @@ class HttpTransfer:
         local_dir = local_dir_for(destination, remote_path)
         local_dir.mkdir(parents=True, exist_ok=True)
 
+        # Avoid PIPE for stdout/stderr: Hub progress or logging can fill the OS
+        # pipe buffer, block the worker on its next write, and look like a hang
+        # to poll/wait callers that never drain. DEVNULL absorbs stdout; a
+        # TemporaryFile captures stderr for failure diagnostics without a cap.
+        stderr_file = tempfile.TemporaryFile()
         process = subprocess.Popen(
             self._worker_command(
                 repo_id=repo_id,
@@ -278,15 +288,15 @@ class HttpTransfer:
                 revision=revision,
             ),
             env=self._child_env(token=token),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_file,
         )
         return HttpTransferHandle(
             _process=process,
             destination=destination,
             local_dir=local_dir,
             remote_path=remote_path,
+            _stderr_file=stderr_file,
         )
 
     def transfer(

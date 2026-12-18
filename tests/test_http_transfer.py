@@ -191,12 +191,13 @@ def test_start_sets_xet_disabled_only_in_child_env(
     def fake_popen(cmd: list[str], **kwargs: Any) -> MagicMock:
         captured["cmd"] = cmd
         captured["env"] = kwargs.get("env")
+        captured["stdout"] = kwargs.get("stdout")
+        captured["stderr"] = kwargs.get("stderr")
         proc = MagicMock()
         proc.pid = 4242
         proc.returncode = None
         proc.poll.return_value = None
         proc.wait.return_value = 0
-        proc.stderr = None
         return proc
 
     monkeypatch.setattr(http_transfer.subprocess, "Popen", fake_popen)
@@ -214,6 +215,10 @@ def test_start_sets_xet_disabled_only_in_child_env(
     assert captured["env"][ENV_DISABLE_XET] == "1"
     assert captured["env"]["HF_TOKEN"] == "hf_test_token"
     assert captured["env"]["HF_HUB_ENABLE_HF_TRANSFER"] == "0"
+    assert captured["stdout"] is subprocess.DEVNULL
+    assert captured["stderr"] is not None
+    assert hasattr(captured["stderr"], "read")
+    assert captured["stderr"] is not subprocess.PIPE
     assert "-m" in captured["cmd"]
     assert "hf_pull.infrastructure.http_transfer" in captured["cmd"]
     assert captured["cmd"][captured["cmd"].index("--revision") + 1] == "deadbeef"
@@ -226,18 +231,20 @@ def test_transfer_raises_on_nonzero_worker_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fake_popen(cmd: list[str], **kwargs: Any) -> MagicMock:
+        stderr = kwargs.get("stderr")
+        if stderr is not None:
+            stderr.write(b"http transfer failed: boom\n")
+            stderr.flush()
         proc = MagicMock()
         proc.pid = 7
         proc.returncode = 1
         proc.poll.return_value = 1
         proc.wait.return_value = 1
-        proc.stderr = MagicMock()
-        proc.stderr.read.return_value = "http transfer failed: boom\n"
         return proc
 
     monkeypatch.setattr(http_transfer.subprocess, "Popen", fake_popen)
 
-    with pytest.raises(HttpTransferError, match="exit 1"):
+    with pytest.raises(HttpTransferError, match="exit 1.*boom"):
         HttpTransfer().transfer(
             repo_id="org/model",
             remote_path="a.bin",
@@ -339,3 +346,103 @@ def test_subprocess_worker_env_has_xet_disabled_before_import(
     assert completed.returncode == 0
     assert probe.read_text(encoding="utf-8") == "1"
     assert ENV_DISABLE_XET not in os.environ
+
+
+def _pipe_flood_worker_script(dest: Path, *, exit_code: int = 0) -> str:
+    """Worker that writes well past a typical OS pipe buffer, then exits.
+
+    Pipe buffers are commonly ~64 KiB; flood both stdout and stderr so an
+    undrained PIPE handle would deadlock before the process can exit.
+    """
+    return f"""
+import sys
+from pathlib import Path
+blob = "x" * (256 * 1024)
+for _ in range(8):
+    sys.stdout.write(blob)
+    sys.stdout.flush()
+    sys.stderr.write(blob)
+    sys.stderr.flush()
+Path({str(dest)!r}).write_bytes(b"complete")
+sys.stderr.write("worker-done-marker\\n")
+sys.stderr.flush()
+raise SystemExit({exit_code})
+"""
+
+
+def test_transfer_completes_when_worker_floods_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blocking transfer must not hang when the worker floods stdout/stderr."""
+    dest = tmp_path / "ok.bin"
+    script = _pipe_flood_worker_script(dest, exit_code=0)
+    monkeypatch.setattr(
+        HttpTransfer,
+        "_worker_command",
+        lambda self, **kwargs: [sys.executable, "-c", script],
+    )
+    monkeypatch.delenv(ENV_DISABLE_XET, raising=False)
+
+    HttpTransfer().transfer(
+        repo_id="org/model",
+        remote_path="ok.bin",
+        destination=dest,
+        revision="main",
+    )
+    assert dest.read_bytes() == b"complete"
+
+
+def test_start_poll_wait_completes_when_worker_floods_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """start/poll/wait must not hang when the worker floods stdout/stderr."""
+    dest = tmp_path / "ok.bin"
+    script = _pipe_flood_worker_script(dest, exit_code=0)
+    monkeypatch.setattr(
+        HttpTransfer,
+        "_worker_command",
+        lambda self, **kwargs: [sys.executable, "-c", script],
+    )
+
+    handle = HttpTransfer().start(
+        repo_id="org/model",
+        remote_path="ok.bin",
+        destination=dest,
+    )
+    try:
+        deadline = time.time() + 15
+        while handle.poll() is None:
+            if time.time() > deadline:
+                handle.kill()
+                handle.wait(timeout=5)
+                pytest.fail(
+                    "worker did not exit — undrained output likely blocked the pipe"
+                )
+            time.sleep(0.05)
+        assert handle.poll() == 0
+        assert dest.read_bytes() == b"complete"
+        assert "worker-done-marker" in handle.stderr_text()
+    finally:
+        if handle.poll() is None:
+            handle.kill()
+            handle.wait(timeout=5)
+
+
+def test_transfer_preserves_stderr_diagnostics_after_flood(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure details remain available even when stderr exceeded a pipe buffer."""
+    dest = tmp_path / "fail.bin"
+    script = _pipe_flood_worker_script(dest, exit_code=1)
+    monkeypatch.setattr(
+        HttpTransfer,
+        "_worker_command",
+        lambda self, **kwargs: [sys.executable, "-c", script],
+    )
+
+    with pytest.raises(HttpTransferError, match="worker-done-marker"):
+        HttpTransfer().transfer(
+            repo_id="org/model",
+            remote_path="fail.bin",
+            destination=dest,
+        )
