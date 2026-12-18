@@ -199,40 +199,31 @@ def run_server() -> int:
     """Foreground Uvicorn process for daemon run / LaunchAgent."""
     import uvicorn
 
-    from hf_pull.logging_setup import (
-        get_logger,
-        print_session_log_path,
-        setup_session_logging,
-        shutdown_logging,
-    )
+    from hf_pull.logging_setup import get_logger, session_logging_scope
     from hf_pull.server import create_app
 
     app_dir = ensure_app_dir()
-    log_path = setup_session_logging(app_directory=app_dir)
-    print_session_log_path(log_path)
-    host, port = _load_config()
-    if host not in {"127.0.0.1", "localhost", "::1"}:
-        raise RuntimeError(
-            f"Refusing to bind non-loopback host {host!r}; "
-            "set host to 127.0.0.1 in config.yaml"
-        )
-    log = get_logger()
-    log.info(
-        "Daemon starting hf-pull host=%s port=%s app_dir=%s session_log=%s",
-        host,
-        port,
-        app_dir,
-        log_path,
-    )
     exit_code = 0
-    try:
-        uvicorn.run(create_app(), host=host, port=port, log_level="info")
-        log.info("Daemon uvicorn exited cleanly")
-    except Exception:
-        exit_code = 1
-        log.exception("Daemon server failed")
-        raise
-    finally:
-        path = shutdown_logging() or log_path
-        print_session_log_path(path)
+    with session_logging_scope(app_directory=app_dir) as log_path:
+        host, port = _load_config()
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise RuntimeError(
+                f"Refusing to bind non-loopback host {host!r}; "
+                "set host to 127.0.0.1 in config.yaml"
+            )
+        log = get_logger()
+        log.info(
+            "Daemon starting hf-pull host=%s port=%s app_dir=%s session_log=%s",
+            host,
+            port,
+            app_dir,
+            log_path,
+        )
+        try:
+            uvicorn.run(create_app(), host=host, port=port, log_level="info")
+            log.info("Daemon uvicorn exited cleanly")
+        except Exception:
+            exit_code = 1
+            log.exception("Daemon server failed")
+            raise
     return exit_code
