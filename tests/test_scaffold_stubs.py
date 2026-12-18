@@ -29,10 +29,10 @@ def test_infrastructure_stubs_raise():
         LargeFileTransfer,
     )
 
-    with pytest.raises(NotImplementedError):
-        HubClient().list_files("org/model")
-    with pytest.raises(NotImplementedError):
-        HubClient().resolve_url("org/model", "a.bin")
+    # HubClient inventory + resolve URLs are implemented (inject api in tests).
+    assert HubClient().resolve_url("org/model", "a.bin", revision="main") == (
+        "https://huggingface.co/org/model/resolve/main/a.bin"
+    )
     # HttpTransfer is implemented (isolated Xet-disabled worker); keep import smoke.
     assert callable(HttpTransfer().transfer)
     assert callable(HttpTransfer().start)
@@ -129,8 +129,15 @@ def test_application_functions_are_callables_and_raise():
     with pytest.raises(TypeError):
         run_model_download.run_model_download("org/model")
 
+    # inventory_repo is implemented — empty Hub tree via injected client.
+    class _EmptyHub:
+        def list_files(self, repo_id: str, **kwargs: object) -> list[dict[str, object]]:
+            del repo_id, kwargs
+            return []
+
+    assert inventory_repo.inventory_repo("org/model", client=_EmptyHub()) == []
+
     modules = [
-        inventory_repo.inventory_repo,
         select_transfer_path.select_transfer_path,
         transfer_one_file.transfer_one_file,
         watch_for_hang.watch_for_hang,

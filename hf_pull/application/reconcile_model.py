@@ -19,6 +19,8 @@ def _as_repo_file(entry: Any) -> RepoFile:
             path=str(entry["path"]),
             expected_size=int(entry["expected_size"]),
             digest=entry.get("digest"),
+            resolve_url=entry.get("resolve_url"),
+            revision=entry.get("revision"),
         )
     raise TypeError(
         f"inventory entries must be RepoFile or mapping, got {type(entry)!r}"
