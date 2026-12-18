@@ -343,6 +343,44 @@ def test_create_requires_store() -> None:
         create_model("org/model")  # type: ignore[call-arg]
 
 
+def test_create_rejected_by_delete_claim_writes_nothing(tmp_path: Path) -> None:
+    """Create must claim before ensure_model so a held delete claim leaves no row.
+
+    If ensure_model ran first, Create could re-register a row and folder while
+    Delete still held the exclusive claim and was about to remove the folder.
+    """
+    store = DownloadStore(tmp_path / "downloads")
+    claims = TransferClaims()
+    create_model(
+        "org/race-create",
+        store=store,
+        run_download=lambda *a, **k: None,
+        claims=claims,
+        background=False,
+    )
+
+    # Simulate Delete holding its claim after removing the library row but
+    # before (or without) removing the folder — Create must not re-register.
+    store.remove_model("org/race-create")
+    assert not store.has_model("org/race-create")
+    claims.try_claim_delete("org/race-create")
+
+    with pytest.raises(DeleteInProgressError):
+        create_model(
+            "org/race-create",
+            store=store,
+            run_download=lambda *a, **k: None,
+            claims=claims,
+            background=False,
+        )
+
+    assert not store.has_model("org/race-create")
+    assert not store.model_dir("org/race-create").exists()
+    assert claims.claim_kind("org/race-create") is not None
+    claims.release("org/race-create")
+
+
+
 class _RemoveGateStore:
     """DownloadStore stand-in that stalls inside remove_model for race tests."""
 
