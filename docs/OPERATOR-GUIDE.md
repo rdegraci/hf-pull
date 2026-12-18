@@ -48,6 +48,19 @@ The process refuses non-loopback `host` values unless you change policy in code;
 hf-pull daemon run
 ```
 
+## Settings UI
+
+Open [http://127.0.0.1:3066/settings](http://127.0.0.1:3066/settings) (or use the Settings link from the model list).
+
+Editable knobs:
+
+- Download directory (`download.dest_dir`; empty → `<appdir>/downloads`)
+- Max retries, chunk bytes, size threshold, hang timeout, hash verify
+- Host / port (apply on next `daemon run` / restart)
+- `HF_TOKEN` (stored in app-dir `.env`; never shown back in the page)
+
+Saving overwrites the live `config.yaml` (and updates `.env` when you set or clear the token). Process-environment `HF_TOKEN` still wins over the file when set.
+
 ## Daemon (LaunchAgent)
 
 macOS user LaunchAgent only (not a system LaunchDaemon).

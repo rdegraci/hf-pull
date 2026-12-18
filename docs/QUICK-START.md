@@ -38,6 +38,8 @@ hf-pull daemon status
 
 ## 4. Config
 
-If the app-dir `.env` or `config.yaml` does not exist, the app copies it from `dot_env.example` / `config.yaml.example`. Existing live files are never overwritten. Edit the live files — not the examples in the repo.
+Open [http://127.0.0.1:3066/settings](http://127.0.0.1:3066/settings) to edit the download directory and other knobs in the UI.
 
-Put `HF_TOKEN` in the live `.env` when gated or private Hub downloads need auth.
+If the app-dir `.env` or `config.yaml` does not exist, the app copies it from `dot_env.example` / `config.yaml.example`. First-run seeding never overwrites existing live files; the Settings page intentionally saves over them when you click Save.
+
+Put `HF_TOKEN` in Settings (or the live `.env`) when gated or private Hub downloads need auth.

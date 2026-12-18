@@ -328,3 +328,143 @@ def printable_operator_config(config: OperatorConfig) -> Mapping[str, Any]:
         },
         "hf_token_set": bool(config.hf_token),
     }
+
+
+def raw_dest_dir_setting(app_dir: Path | None = None) -> str:
+    """Return the configured ``download.dest_dir`` string (empty = default)."""
+    root = ensure_app_dir() if app_dir is None else Path(app_dir)
+    config_path = root / "config.yaml"
+    if not config_path.is_file():
+        return ""
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    data = _require_mapping(raw, "config.yaml")
+    download = _require_mapping(data.get("download"), "download")
+    value = download.get("dest_dir", "")
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def write_operator_config_yaml(
+    *,
+    host: str,
+    port: int,
+    dest_dir: str,
+    max_retries: int,
+    chunk_bytes: int,
+    size_threshold_bytes: int,
+    hang_timeout_seconds: float,
+    hash_verify: bool,
+    app_dir: Path | None = None,
+) -> Path:
+    """Overwrite app-dir ``config.yaml`` with validated operator knobs.
+
+    Explicit Settings saves are allowed to replace the live file (unlike the
+    first-run seed rule, which never overwrites).
+    """
+    root = ensure_app_dir() if app_dir is None else Path(app_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "logs").mkdir(parents=True, exist_ok=True)
+
+    host_text = str(host).strip()
+    if not host_text:
+        raise ValueError("host must be a non-empty string")
+    port_number = _as_int(port, "port")
+    if not (1 <= port_number <= 65535):
+        raise ValueError("port must be between 1 and 65535")
+
+    dest_text = "" if dest_dir is None else str(dest_dir).strip()
+    retries = _as_int(max_retries, "download.max_retries")
+    if retries < 0:
+        raise ValueError("download.max_retries must be >= 0")
+    chunk = _as_int(chunk_bytes, "download.chunk_bytes")
+    if chunk <= 0:
+        raise ValueError("download.chunk_bytes must be > 0")
+    threshold = _as_int(size_threshold_bytes, "download.size_threshold_bytes")
+    if threshold <= 0:
+        raise ValueError("download.size_threshold_bytes must be > 0")
+    hang = _as_float(hang_timeout_seconds, "download.hang_timeout_seconds")
+    if not math.isfinite(hang) or hang <= 0:
+        raise ValueError(
+            "download.hang_timeout_seconds must be a finite number > 0"
+        )
+    verify = _as_bool(hash_verify, "download.hash_verify")
+
+    # Resolve once so invalid relative/absolute paths still validate round-trip.
+    _resolve_dest_dir(dest_text, root)
+
+    payload = {
+        "host": host_text,
+        "port": port_number,
+        "download": {
+            "dest_dir": dest_text,
+            "max_retries": retries,
+            "chunk_bytes": chunk,
+            "size_threshold_bytes": threshold,
+            "hang_timeout_seconds": hang,
+            "hash_verify": verify,
+        },
+    }
+    config_path = root / "config.yaml"
+    body = yaml.safe_dump(payload, default_flow_style=False, sort_keys=False)
+    text = (
+        "# Knobs for hf-pull (secrets stay in .env)\n"
+        "# Updated by the Settings page or an operator edit.\n"
+        "# Empty download.dest_dir → <appdir>/downloads\n"
+        f"{body}"
+    )
+    config_path.write_text(text, encoding="utf-8")
+    return config_path
+
+
+def update_dotenv_hf_token(
+    *,
+    token: str | None = None,
+    clear: bool = False,
+    app_dir: Path | None = None,
+) -> Path:
+    """Update ``HF_TOKEN`` in the app-dir ``.env``.
+
+    - ``clear=True`` writes an empty ``HF_TOKEN=``
+    - otherwise a non-empty ``token`` replaces the value
+    - empty ``token`` with ``clear=False`` leaves the file unchanged
+    """
+    root = ensure_app_dir() if app_dir is None else Path(app_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    env_path = root / ".env"
+    if not env_path.is_file():
+        _copy_if_missing("dot_env.example", env_path)
+
+    if not clear:
+        if token is None or str(token).strip() == "":
+            return env_path
+        new_value = str(token).strip()
+    else:
+        new_value = ""
+
+    lines = env_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    if not lines:
+        lines = ["# Secrets for hf-pull\n", "HF_TOKEN=\n"]
+
+    replaced = False
+    out: list[str] = []
+    for line in lines:
+        stripped = line.lstrip()
+        if stripped.startswith("HF_TOKEN="):
+            newline = "\n" if line.endswith("\n") else ""
+            out.append(f"HF_TOKEN={new_value}{newline}")
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        if out and not out[-1].endswith("\n"):
+            out[-1] = out[-1] + "\n"
+        out.append(f"HF_TOKEN={new_value}\n")
+    env_path.write_text("".join(out), encoding="utf-8")
+    return env_path
+
+
+def hf_token_from_process_env() -> bool:
+    """True when the process environment supplies a non-empty HF_TOKEN."""
+    value = os.environ.get("HF_TOKEN")
+    return bool(value and value.strip())

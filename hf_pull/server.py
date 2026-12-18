@@ -24,6 +24,7 @@ from hf_pull.application.delete_model import delete_model as app_delete_model
 from hf_pull.application.get_model_detail import (
     get_model_detail as app_get_model_detail,
 )
+from hf_pull.application.get_settings import get_settings as app_get_settings
 from hf_pull.application.list_models import list_models as app_list_models
 from hf_pull.application.transfer_claims import (
     DeleteNotConfirmedError,
@@ -33,6 +34,9 @@ from hf_pull.application.transfer_claims import (
     TransferClaims,
 )
 from hf_pull.application.update_model import update_model as app_update_model
+from hf_pull.application.update_settings import (
+    update_settings as app_update_settings,
+)
 from hf_pull.infrastructure.download_store import DownloadStore
 from hf_pull.paths import load_operator_config
 
@@ -256,6 +260,79 @@ def create_app(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unknown action {action!r}",
+        )
+
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_page(
+        request: Request,
+        saved: str | None = None,
+    ) -> HTMLResponse:
+        settings = app_get_settings()
+        return templates.TemplateResponse(
+            request,
+            "settings.html",
+            {
+                "settings": settings,
+                "saved": saved in {"1", "true", "yes"},
+                "error": None,
+            },
+        )
+
+    @app.post("/settings")
+    async def settings_save(
+        request: Request,
+        host: str = Form(...),
+        port: str = Form(...),
+        dest_dir: str = Form(""),
+        max_retries: str = Form(...),
+        chunk_bytes: str = Form(...),
+        size_threshold_bytes: str = Form(...),
+        hang_timeout_seconds: str = Form(...),
+        hash_verify: str | None = Form(None),
+        hf_token: str | None = Form(None),
+        clear_hf_token: str | None = Form(None),
+    ) -> Response:
+        _require_same_origin(request)
+        try:
+            app_update_settings(
+                host=host,
+                port=port,
+                dest_dir=dest_dir,
+                max_retries=max_retries,
+                chunk_bytes=chunk_bytes,
+                size_threshold_bytes=size_threshold_bytes,
+                hang_timeout_seconds=hang_timeout_seconds,
+                hash_verify=bool(hash_verify),
+                hf_token=hf_token,
+                clear_hf_token=bool(clear_hf_token),
+            )
+        except ValueError as exc:
+            settings = app_get_settings()
+            # Keep the submitted values visible after a validation error.
+            settings = {
+                **settings,
+                "host": host,
+                "port": port,
+                "dest_dir": dest_dir,
+                "max_retries": max_retries,
+                "chunk_bytes": chunk_bytes,
+                "size_threshold_bytes": size_threshold_bytes,
+                "hang_timeout_seconds": hang_timeout_seconds,
+                "hash_verify": bool(hash_verify),
+            }
+            return templates.TemplateResponse(
+                request,
+                "settings.html",
+                {
+                    "settings": settings,
+                    "saved": False,
+                    "error": str(exc),
+                },
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        return RedirectResponse(
+            url="/settings?saved=1",
+            status_code=status.HTTP_303_SEE_OTHER,
         )
 
     @app.get("/api/status")

@@ -14,7 +14,11 @@
     data-hf-status-root
     data-hf-status-url="/api/status?repo_id={{ repo_id|urlencode }}"
   >
-    <p class="mb-2"><a href="/">← Models</a></p>
+    <nav class="mb-3">
+      <a href="/">Models</a>
+      <span class="text-secondary"> · </span>
+      <a href="/settings">Settings</a>
+    </nav>
     <h1>hf-pull</h1>
     <p class="text-secondary">Model detail</p>
     <p id="model-repo-id" data-repo-id="{{ repo_id }}">{{ repo_id }}</p>

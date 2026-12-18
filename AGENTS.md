@@ -18,9 +18,10 @@ Goals
 - Hang detection: watch on-disk size growth; if no progress for a configurable interval, terminate, back off, retry (honor `download.max_retries`)
 - Verify final byte size (optional digest when available) before marking the file complete
 - Localhost web UI for a persistent model library: list, create, detail, update, delete
+- Settings page for all operator knobs (download directory, transfer, bind, HF_TOKEN)
 - Live Size column: idle shows on-disk GB; active appends ` downloading` (e.g. `115.342 GB downloading`)
 - Survive server or browser restarts; reopening the UI and choosing Update resumes cleanly
-- Auth for gated/private repos via `HF_TOKEN` (process env or app-dir `.env`; optional UI field later)
+- Auth for gated/private repos via `HF_TOKEN` (process env or app-dir `.env`; Settings field)
 
 ## Non-goals
 - General-purpose Hub client (repo browse/search, upload, Spaces, dataset-centric UX, model cards as a product surface)
@@ -56,8 +57,8 @@ Goals
 ## Modules / stubs
 - Infrastructure: `HubClient` (list files/sizes, resolve URLs, auth header), `HttpTransfer` (Xet-disabled Hub download), `LargeFileTransfer` (aria2c / range curl / stabilized Xet), `DownloadStore` (root + per-model folders, incomplete detection), `LaunchAgent` (existing daemon helpers), `SessionLog` (existing logging_setup)
 - Domain: `ModelRepo` (repo id + local folder), `RepoFile` (path, expected size, digest), `FileStatus` (complete / incomplete / missing), `WorkItem`, `PathPolicy` (threshold → HTTP vs large-file), `HangDetector` (size-growth window), `Verification` (size / optional hash)
-- Application: `inventory_repo`, `reconcile_model`, `build_work_queue`, `select_transfer_path`, `transfer_one_file`, `watch_for_hang`, `verify_file`, `run_model_download`, `create_model`, `update_model`, `delete_model`, `list_models`, `get_model_detail`
-- User Interface: `ModelListPage` (table + Create form), `ModelDetailPage` (per-file path/progress/retries), `DaemonCli` (thin argparse → daemon module), `StatusPoller` (first-party JS polling backend status)
+- Application: `inventory_repo`, `reconcile_model`, `build_work_queue`, `select_transfer_path`, `transfer_one_file`, `watch_for_hang`, `verify_file`, `run_model_download`, `create_model`, `update_model`, `delete_model`, `list_models`, `get_model_detail`, `get_settings`, `update_settings`
+- User Interface: `ModelListPage` (table + Create form), `ModelDetailPage` (per-file path/progress/retries), `SettingsPage` (operator knobs), `DaemonCli` (thin argparse → daemon module), `StatusPoller` (first-party JS polling backend status)
 
 ## Constraints
 - Application stubs are modules of functions (no one-method use-case classes)
@@ -79,7 +80,8 @@ Goals
 - Create adds a model row immediately and starts download; Update re-checks Hub and fetches only gaps; Delete removes the model folder after confirmation
 - Model list Size column shows live on-disk GB and ` downloading` while active
 - Model detail lists each file with size, chosen path, progress, retry counts
-- `HF_TOKEN` from env/app-dir `.env` unlocks gated/private repos
+- Settings page edits download directory and all other knobs; token never echoed
+- `HF_TOKEN` from env/app-dir `.env` (or Settings) unlocks gated/private repos
 - `hf-pull daemon run` serves `http://127.0.0.1:3066/`; macOS install/start/stop/status work; non-macOS daemon install/start refuse clearly
 - Session log path printed on start and exit of `daemon run`
 - Automated tests cover inventory/reconcile/queue/path policy/hang logic with mocks; HTTP checks via FastAPI TestClient; no real LaunchAgents writes
@@ -116,6 +118,8 @@ Application → Domain → Infrastructure.
 | inventory_repo … get_model_detail | `hf_pull/application/<name>.py` (one module-level function each) |
 | ModelListPage | `hf_pull/web/templates/model_list.html` |
 | ModelDetailPage | `hf_pull/web/templates/model_detail.html` |
+| SettingsPage | `hf_pull/web/templates/settings.html` |
+| get_settings / update_settings | `hf_pull/application/get_settings.py`, `update_settings.py` |
 | DaemonCli | `hf_pull/cli.py` |
 | StatusPoller | `hf_pull/web/static/app.js` |
 | Server | `hf_pull/server.py` |

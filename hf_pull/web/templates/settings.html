@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hf-pull — Settings</title>
+  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="p-4">
+  {# SettingsPage: all operator knobs; secrets never echoed back. #}
+  <main class="container" style="max-width: 40rem;">
+    <nav class="mb-3">
+      <a href="/">Models</a>
+      <span class="text-secondary"> · </span>
+      <span>Settings</span>
+    </nav>
+    <h1>Settings</h1>
+    <p class="text-secondary">
+      Operator knobs for hf-pull. Saved to the app directory
+      (<code>{{ settings.app_dir }}</code>).
+    </p>
+
+    {% if saved %}
+    <div class="alert alert-success" role="status">Settings saved.</div>
+    {% endif %}
+    {% if error %}
+    <div class="alert alert-danger" role="alert">{{ error }}</div>
+    {% endif %}
+
+    <form id="settings-form" method="post" action="/settings" class="vstack gap-3">
+      <fieldset>
+        <legend class="h5">Download library</legend>
+        <div>
+          <label for="dest_dir" class="form-label">Download directory</label>
+          <input
+            type="text"
+            class="form-control"
+            id="dest_dir"
+            name="dest_dir"
+            value="{{ settings.dest_dir }}"
+            placeholder="Leave empty for default"
+            autocomplete="off"
+          >
+          <div class="form-text">
+            Empty uses <code>&lt;appdir&gt;/downloads</code>.
+            Resolved now:
+            <code>{{ settings.dest_dir_resolved }}</code>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend class="h5">Transfer</legend>
+        <div>
+          <label for="max_retries" class="form-label">Max retries</label>
+          <input
+            type="number"
+            class="form-control"
+            id="max_retries"
+            name="max_retries"
+            min="0"
+            step="1"
+            required
+            value="{{ settings.max_retries }}"
+          >
+        </div>
+        <div>
+          <label for="chunk_bytes" class="form-label">Chunk bytes</label>
+          <input
+            type="number"
+            class="form-control"
+            id="chunk_bytes"
+            name="chunk_bytes"
+            min="1"
+            step="1"
+            required
+            value="{{ settings.chunk_bytes }}"
+          >
+        </div>
+        <div>
+          <label for="size_threshold_bytes" class="form-label">
+            Size threshold (bytes)
+          </label>
+          <input
+            type="number"
+            class="form-control"
+            id="size_threshold_bytes"
+            name="size_threshold_bytes"
+            min="1"
+            step="1"
+            required
+            value="{{ settings.size_threshold_bytes }}"
+          >
+          <div class="form-text">
+            Files at or above this size use the large-file path
+            (~45&nbsp;GB default under the Hub ~50&nbsp;GB HTTP limit).
+          </div>
+        </div>
+        <div>
+          <label for="hang_timeout_seconds" class="form-label">
+            Hang timeout (seconds)
+          </label>
+          <input
+            type="number"
+            class="form-control"
+            id="hang_timeout_seconds"
+            name="hang_timeout_seconds"
+            min="0.1"
+            step="any"
+            required
+            value="{{ settings.hang_timeout_seconds }}"
+          >
+          <div class="form-text">
+            No on-disk size growth for this long → terminate and retry.
+          </div>
+        </div>
+        <div class="form-check">
+          <input
+            class="form-check-input"
+            type="checkbox"
+            id="hash_verify"
+            name="hash_verify"
+            value="true"
+            {% if settings.hash_verify %}checked{% endif %}
+          >
+          <label class="form-check-label" for="hash_verify">
+            Verify digests when the Hub provides them
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend class="h5">Authentication</legend>
+        <div>
+          <label for="hf_token" class="form-label">Hugging Face token</label>
+          <input
+            type="password"
+            class="form-control"
+            id="hf_token"
+            name="hf_token"
+            value=""
+            autocomplete="off"
+            placeholder="{% if settings.hf_token_set %}Token is set — leave blank to keep{% else %}Optional HF_TOKEN{% endif %}"
+          >
+          <div class="form-text">
+            Stored in app-dir <code>.env</code>.
+            Get a token at
+            <a href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</a>.
+            {% if settings.hf_token_from_process %}
+            <strong>Process environment <code>HF_TOKEN</code> currently overrides the file.</strong>
+            {% endif %}
+          </div>
+        </div>
+        <div class="form-check">
+          <input
+            class="form-check-input"
+            type="checkbox"
+            id="clear_hf_token"
+            name="clear_hf_token"
+            value="true"
+          >
+          <label class="form-check-label" for="clear_hf_token">
+            Clear stored token
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend class="h5">Server bind</legend>
+        <div>
+          <label for="host" class="form-label">Host</label>
+          <input
+            type="text"
+            class="form-control"
+            id="host"
+            name="host"
+            required
+            value="{{ settings.host }}"
+            autocomplete="off"
+          >
+          <div class="form-text">Loopback only by default (<code>127.0.0.1</code>).</div>
+        </div>
+        <div>
+          <label for="port" class="form-label">Port</label>
+          <input
+            type="number"
+            class="form-control"
+            id="port"
+            name="port"
+            min="1"
+            max="65535"
+            step="1"
+            required
+            value="{{ settings.port }}"
+          >
+          <div class="form-text">
+            Host/port changes apply on the next <code>daemon run</code> / restart.
+          </div>
+        </div>
+      </fieldset>
+
+      <div>
+        <button type="submit" class="btn btn-primary">Save settings</button>
+        <a class="btn btn-link" href="/">Cancel</a>
+      </div>
+    </form>
+  </main>
+  <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
