@@ -30,12 +30,9 @@ def test_infrastructure_stubs_raise():
         HubClient().list_files("org/model")
     with pytest.raises(NotImplementedError):
         HubClient().resolve_url("org/model", "a.bin")
-    with pytest.raises(NotImplementedError):
-        HttpTransfer().transfer(
-            repo_id="org/model",
-            remote_path="a.bin",
-            destination=Path("/tmp/a.bin"),
-        )
+    # HttpTransfer is implemented (isolated Xet-disabled worker); keep import smoke.
+    assert callable(HttpTransfer().transfer)
+    assert callable(HttpTransfer().start)
     with pytest.raises(NotImplementedError):
         LargeFileTransfer().transfer(
             url="https://example.invalid/a.bin",
