@@ -300,6 +300,44 @@ def test_remove_refuses_symlink_model_folder(tmp_path: Path) -> None:
     with pytest.raises(PathEscapeError):
         store.remove_model("org/link")
     assert (elsewhere / "victim.bin").is_file()
+    # Library row must survive a refused deletion.
+    assert store.has_model("org/link")
+    fresh = DownloadStore(dest)
+    assert fresh.has_model("org/link")
+    assert fresh.list_repo_ids() == ["org/link"]
+
+
+def test_failed_folder_removal_keeps_library_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: do not drop the library row when rmtree fails."""
+    dest = tmp_path / "downloads"
+    store = DownloadStore(dest)
+    store.ensure_model("org/stuck")
+    model_dir = store.model_dir("org/stuck")
+    (model_dir / "weights.bin").write_bytes(b"still-here")
+    store.update_inventory(
+        "org/stuck",
+        [RepoFile(path="weights.bin", expected_size=9)],
+    )
+
+    def boom(path: Path) -> None:
+        raise OSError("simulated rmtree failure")
+
+    monkeypatch.setattr(
+        "hf_pull.infrastructure.download_store.shutil.rmtree",
+        boom,
+    )
+
+    with pytest.raises(OSError, match="simulated rmtree failure"):
+        store.remove_model("org/stuck")
+
+    assert store.has_model("org/stuck")
+    assert model_dir.is_dir()
+    assert (model_dir / "weights.bin").read_bytes() == b"still-here"
+
+    fresh = DownloadStore(dest)
+    assert fresh.has_model("org/stuck")
+    assert fresh.list_repo_ids() == ["org/stuck"]
+    assert fresh.get_model("org/stuck").inventory[0].path == "weights.bin"
 
 
 def test_ensure_model_idempotent_preserves_record(tmp_path: Path) -> None:

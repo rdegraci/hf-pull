@@ -421,22 +421,23 @@ class DownloadStore:
 
         Neighboring model folders under the same download root are left
         untouched. Symlink model folders and paths that escape the download
-        root are refused.
+        root are refused. The library row is dropped only after folder
+        validation and deletion succeed (or the folder is already gone), so a
+        refused or failed delete leaves the durable entry intact.
         """
         normalized = self._normalize_repo_id(repo_id)
+        path = self.model_dir(normalized)
+        if path.exists() or path.is_symlink():
+            if path.is_symlink():
+                raise PathEscapeError(
+                    f"refusing to remove symlink model folder: {path}"
+                )
+            resolved = self._assert_model_dir_safe(path)
+            # Never delete the download root itself.
+            if resolved == self.dest_dir.resolve():
+                raise PathEscapeError(
+                    f"refusing to remove download root as a model folder: {path}"
+                )
+            shutil.rmtree(resolved)
         ids = [item for item in self._load_library() if item != normalized]
         self._save_library(ids)
-        path = self.model_dir(normalized)
-        if not path.exists() and not path.is_symlink():
-            return
-        if path.is_symlink():
-            raise PathEscapeError(
-                f"refusing to remove symlink model folder: {path}"
-            )
-        resolved = self._assert_model_dir_safe(path)
-        # Never delete the download root itself.
-        if resolved == self.dest_dir.resolve():
-            raise PathEscapeError(
-                f"refusing to remove download root as a model folder: {path}"
-            )
-        shutil.rmtree(resolved)
