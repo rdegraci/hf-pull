@@ -91,11 +91,28 @@ def test_application_functions_are_callables_and_raise():
         verify_file,
         watch_for_hang,
     )
+    from hf_pull.domain.file_status import FileStatus
+    from hf_pull.domain.repo_file import RepoFile
+    from hf_pull.domain.work_item import WorkItem
+
+    # Implemented in the reconcile/queue slice — callables with real behavior.
+    assert callable(reconcile_model.reconcile_model)
+    assert callable(build_work_queue.build_work_queue)
+    assert build_work_queue.build_work_queue([]) == []
+    assert (
+        build_work_queue.build_work_queue(
+            [
+                WorkItem(
+                    file=RepoFile(path="a.bin", expected_size=1),
+                    status=FileStatus.MISSING,
+                )
+            ]
+        )[0].file.path
+        == "a.bin"
+    )
 
     modules = [
         inventory_repo.inventory_repo,
-        reconcile_model.reconcile_model,
-        build_work_queue.build_work_queue,
         select_transfer_path.select_transfer_path,
         transfer_one_file.transfer_one_file,
         watch_for_hang.watch_for_hang,
@@ -122,10 +139,6 @@ def test_application_functions_are_callables_and_raise():
                 fn(path=Path("/tmp/a.bin"), expected_size=1)
             elif fn is select_transfer_path.select_transfer_path:
                 fn(1)
-            elif fn is build_work_queue.build_work_queue:
-                fn([])
-            elif fn is reconcile_model.reconcile_model:
-                fn("org/model", [])
             elif fn is list_models.list_models:
                 fn()
             else:
