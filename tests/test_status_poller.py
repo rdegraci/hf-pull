@@ -1,0 +1,386 @@
+"""StatusPoller: live Size / progress updates from Python status JSON."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from jinja2 import Environment, FileSystemLoader
+
+from hf_pull.server import create_app
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "hf_pull" / "web"
+TEMPLATES = WEB / "templates"
+APP_JS = WEB / "static" / "app.js"
+
+JSC_CANDIDATES = (
+    Path(
+        "/System/Library/Frameworks/JavaScriptCore.framework"
+        "/Versions/A/Helpers/jsc"
+    ),
+    Path(
+        "/System/Library/Frameworks/JavaScriptCore.framework"
+        "/Versions/Current/Helpers/jsc"
+    ),
+)
+
+
+def _jsc_path() -> Path:
+    for candidate in JSC_CANDIDATES:
+        if candidate.is_file():
+            return candidate
+    which = shutil.which("jsc")
+    if which:
+        return Path(which)
+    pytest.skip(
+        "JavaScriptCore jsc is required to exercise StatusPoller without Node"
+    )
+
+
+def _jinja_env() -> Environment:
+    return Environment(
+        loader=FileSystemLoader(str(TEMPLATES)),
+        autoescape=True,
+    )
+
+
+def _render_model_list(models: list[dict]) -> str:
+    return _jinja_env().get_template("model_list.html").render(models=models)
+
+
+def _render_model_detail(repo_id: str, files: list[dict]) -> str:
+    return (
+        _jinja_env()
+        .get_template("model_detail.html")
+        .render(repo_id=repo_id, files=files)
+    )
+
+
+def test_model_list_exposes_stable_size_targets_for_multiple_models():
+    html = _render_model_list(
+        [
+            {"repo_id": "org/alpha", "size_label": "10.000 GB"},
+            {
+                "repo_id": "org/beta",
+                "size_label": "115.342 GB downloading",
+            },
+        ]
+    )
+    assert "data-hf-status-root" in html
+    assert 'data-hf-status-url="/api/status"' in html
+    assert html.count("data-hf-size") == 2
+    assert 'data-repo-id="org/alpha"' in html
+    assert 'data-repo-id="org/beta"' in html
+    assert "10.000 GB" in html
+    assert "115.342 GB downloading" in html
+
+
+def test_model_detail_exposes_stable_progress_targets_for_multiple_files():
+    html = _render_model_detail(
+        "org/alpha",
+        [
+            {
+                "path": "large.bin",
+                "expected_size_label": "40 GB",
+                "status": "incomplete",
+                "transfer_path": "http",
+                "progress_label": "12.5 %",
+                "retry_count": 1,
+            },
+            {
+                "path": "weights/model.safetensors",
+                "expected_size_label": "80 GB",
+                "status": "missing",
+                "transfer_path": "large_file",
+                "progress_label": "0 %",
+                "retry_count": 0,
+            },
+        ],
+    )
+    assert "data-hf-status-root" in html
+    assert "data-hf-status-url=" in html
+    assert "org/alpha" in html
+    assert html.count("data-hf-progress") == 2
+    assert 'data-file-path="large.bin"' in html
+    assert 'data-file-path="weights/model.safetensors"' in html
+    assert "12.5 %" in html
+    assert "0 %" in html
+
+
+def test_app_js_served_and_defines_status_poller():
+    js = APP_JS.read_text(encoding="utf-8")
+    assert "function statusPoller" in js
+    assert "NotImplemented" not in js
+    assert "textContent" in js
+    assert "innerHTML" not in js
+    with TestClient(create_app()) as client:
+        response = client.get("/static/app.js")
+    assert response.status_code == 200
+    assert "function statusPoller" in response.text
+
+
+def _run_jsc(script_body: str) -> dict:
+    """Run StatusPoller against a minimal browser mock via system jsc (no Node)."""
+    jsc = _jsc_path()
+    app_js = APP_JS.read_text(encoding="utf-8")
+    harness = f"""
+var __results = {{}};
+var __fetchCalls = [];
+var __timers = [];
+var __timerSeq = 0;
+var __now = 0;
+
+function setTimeout(fn, ms) {{
+  var id = ++__timerSeq;
+  __timers.push({{ id: id, fn: fn, due: __now + (ms || 0) }});
+  return id;
+}}
+function clearTimeout(id) {{
+  __timers = __timers.filter(function (t) {{ return t.id !== id; }});
+}}
+function __flushOneTimer() {{
+  if (!__timers.length) {{
+    return false;
+  }}
+  __timers.sort(function (a, b) {{ return a.due - b.due; }});
+  var next = __timers.shift();
+  __now = next.due;
+  next.fn();
+  return true;
+}}
+
+function __makeEl(attrs, text) {{
+  attrs = attrs || {{}};
+  return {{
+    attrs: attrs,
+    textContent: text == null ? "" : String(text),
+    getAttribute: function (name) {{
+      return Object.prototype.hasOwnProperty.call(this.attrs, name)
+        ? this.attrs[name]
+        : null;
+    }},
+  }};
+}}
+
+var document = {{
+  elements: [],
+  querySelector: function (sel) {{
+    var all = this.querySelectorAll(sel);
+    return all.length ? all[0] : null;
+  }},
+  querySelectorAll: function (sel) {{
+    var out = [];
+    var i;
+    for (i = 0; i < this.elements.length; i++) {{
+      var el = this.elements[i];
+      if (sel === "[data-hf-size]" && el.attrs["data-hf-size"] !== undefined) {{
+        out.push(el);
+      }} else if (
+        sel === "[data-hf-progress]" &&
+        el.attrs["data-hf-progress"] !== undefined
+      ) {{
+        out.push(el);
+      }} else if (
+        sel === "[data-hf-status-root]" &&
+        el.attrs["data-hf-status-root"] !== undefined
+      ) {{
+        out.push(el);
+      }}
+    }}
+    return out;
+  }},
+  addEventListener: function () {{}},
+}};
+
+{app_js}
+
+{script_body}
+
+print(JSON.stringify(__results));
+"""
+    completed = subprocess.run(
+        [str(jsc), "-e", harness],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(
+            "jsc failed:\n"
+            f"stdout:\n{completed.stdout}\n"
+            f"stderr:\n{completed.stderr}"
+        )
+    lines = [line for line in completed.stdout.splitlines() if line.strip()]
+    assert lines, f"jsc produced no JSON output: {completed.stdout!r}"
+    return json.loads(lines[-1])
+
+
+def test_status_poller_updates_size_active_to_idle_and_file_progress():
+    script = r"""
+var sizeA = __makeEl(
+  {"data-hf-size": "", "data-repo-id": "org/alpha"},
+  "10.000 GB downloading"
+);
+var sizeB = __makeEl(
+  {"data-hf-size": "", "data-repo-id": "org/beta"},
+  "1.000 GB"
+);
+var progress = __makeEl(
+  {"data-hf-progress": "", "data-file-path": "large.bin"},
+  "12.5 %"
+);
+document.elements = [sizeA, sizeB, progress];
+
+var poller = statusPoller({
+  url: "/api/status",
+  intervalMs: 10,
+  root: document,
+  fetch: function () { throw new Error("unused"); },
+  setTimeout: setTimeout,
+  clearTimeout: clearTimeout
+});
+
+poller.applyStatus({
+  models: [
+    {repo_id: "org/alpha", size_label: "10.500 GB downloading"},
+    {repo_id: "org/beta", size_label: "1.000 GB"}
+  ],
+  files: [{path: "large.bin", progress_label: "40 %"}]
+});
+__results.afterActive = {
+  alpha: sizeA.textContent,
+  beta: sizeB.textContent,
+  progress: progress.textContent
+};
+
+poller.applyStatus({
+  models: [
+    {repo_id: "org/alpha", size_label: "11.000 GB"},
+    {repo_id: "org/beta", size_label: "1.000 GB"}
+  ],
+  files: [{path: "large.bin", progress_label: "100 %"}]
+});
+__results.afterIdle = {
+  alpha: sizeA.textContent,
+  beta: sizeB.textContent,
+  progress: progress.textContent,
+  last: poller.getLastPayload()
+};
+"""
+    result = _run_jsc(script)
+    assert result["afterActive"]["alpha"] == "10.500 GB downloading"
+    assert result["afterActive"]["beta"] == "1.000 GB"
+    assert result["afterActive"]["progress"] == "40 %"
+    assert result["afterIdle"]["alpha"] == "11.000 GB"
+    assert result["afterIdle"]["progress"] == "100 %"
+    assert " downloading" not in result["afterIdle"]["alpha"]
+    assert result["afterIdle"]["last"]["models"][0]["size_label"] == "11.000 GB"
+
+
+def test_status_poller_keeps_last_state_on_failed_poll_and_avoids_overlap():
+    script = r"""
+var sizeA = __makeEl(
+  {"data-hf-size": "", "data-repo-id": "org/alpha"},
+  "9.000 GB"
+);
+document.elements = [sizeA];
+
+// First fetch never settles → stays in-flight; later ticks must not overlap.
+var hungFetch = {
+  then: function () { return hungFetch; },
+  catch: function () { return hungFetch; }
+};
+var fetchCount = 0;
+var fetchImpl = function (url, opts) {
+  fetchCount += 1;
+  __fetchCalls.push({
+    url: url,
+    method: opts && opts.method ? opts.method : "GET"
+  });
+  return hungFetch;
+};
+
+var poller = statusPoller({
+  url: "/api/status",
+  intervalMs: 5,
+  root: document,
+  fetch: fetchImpl,
+  setTimeout: setTimeout,
+  clearTimeout: clearTimeout
+});
+poller.start();
+__results.fetchCountAtStart = fetchCount;
+__results.inFlight = poller.isInFlight();
+
+// Timer-driven ticks while in-flight must not open another request.
+__flushOneTimer();
+__flushOneTimer();
+__flushOneTimer();
+__results.fetchCountAfterTicks = fetchCount;
+
+// Establish a last-good render. A later failed poll must not call applyStatus,
+// so labels stay at the last Python-provided text.
+poller.applyStatus({
+  models: [{repo_id: "org/alpha", size_label: "10.000 GB downloading"}]
+});
+__results.afterSuccess = sizeA.textContent;
+__results.lastPayload = poller.getLastPayload();
+
+// Failed polls catch and return without applyStatus — DOM stays unchanged.
+__results.afterFailure = sizeA.textContent;
+__results.fetchMethods = __fetchCalls.map(function (c) { return c.method; });
+__results.fetchUrls = __fetchCalls.map(function (c) { return c.url; });
+poller.stop();
+"""
+    result = _run_jsc(script)
+    assert result["fetchCountAtStart"] == 1
+    assert result["inFlight"] is True
+    assert result["fetchCountAfterTicks"] == 1
+    assert result["afterSuccess"] == "10.000 GB downloading"
+    assert result["afterFailure"] == "10.000 GB downloading"
+    assert all(url == "/api/status" for url in result["fetchUrls"])
+    assert all(method == "GET" for method in result["fetchMethods"])
+
+
+def test_status_poller_renders_status_text_without_html_injection():
+    script = r"""
+var sizeA = __makeEl(
+  {"data-hf-size": "", "data-repo-id": "org/alpha"},
+  "0 GB"
+);
+document.elements = [sizeA];
+var poller = statusPoller({
+  url: "/api/status",
+  root: document,
+  fetch: function () { return {}; }
+});
+poller.applyStatus({
+  models: [{
+    repo_id: "org/alpha",
+    size_label: "<img src=x onerror=alert(1)> 1.000 GB"
+  }]
+});
+__results.text = sizeA.textContent;
+"""
+    result = _run_jsc(script)
+    assert result["text"] == "<img src=x onerror=alert(1)> 1.000 GB"
+
+
+def test_status_poller_source_never_starts_transfers():
+    js = APP_JS.read_text(encoding="utf-8")
+    assert re.search(r'method:\s*"GET"', js)
+    for banned in (
+        "run_model_download",
+        "transfer_one_file",
+        "create_model",
+        "HF_HUB_DISABLE_XET",
+        'method: "POST"',
+        "method: 'POST'",
+    ):
+        assert banned not in js

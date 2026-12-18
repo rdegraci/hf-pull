@@ -1,14 +1,23 @@
+"""SessionLog: per-run session-*.log under <appdir>/logs.
+
+Report the session log path at daemon run start and exit. Keep session logs
+separate from daemon.log. Skip session logging for --show-config.
+"""
+
 from __future__ import annotations
 
 import logging
 import sys
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from hf_pull.paths import get_app_dir
 
 LOGGER_NAME = "hf_pull"
+DAEMON_LOG_NAME = "daemon.log"
 _SESSION_LOG_PATH: Path | None = None
 
 
@@ -19,9 +28,24 @@ def logs_dir(directory: Path | None = None) -> Path:
 
 
 def session_log_path(directory: Path | None = None) -> Path:
+    """Return a new session-*.log path (never daemon.log)."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     short_id = uuid.uuid4().hex[:8]
-    return logs_dir(directory) / f"session-{stamp}-{short_id}.log"
+    path = logs_dir(directory) / f"session-{stamp}-{short_id}.log"
+    if path.name == DAEMON_LOG_NAME:
+        raise RuntimeError("session log must not be daemon.log")
+    return path
+
+
+def is_session_log(path: Path) -> bool:
+    """True when path is a session-*.log file, not daemon.log."""
+    name = path.name
+    return name.startswith("session-") and name.endswith(".log") and name != DAEMON_LOG_NAME
+
+
+def get_session_log_path() -> Path | None:
+    """Return the active session log path, if session logging is active."""
+    return _SESSION_LOG_PATH
 
 
 def get_logger() -> logging.Logger:
@@ -34,9 +58,15 @@ def setup_session_logging(
     level: int = logging.DEBUG,
     console: bool = True,
 ) -> Path:
-    """DEBUG+ to a new session file; optional INFO+ on stderr."""
+    """DEBUG+ to a new session file; optional INFO+ on stderr.
+
+    Opt-in: call only from entrypoints that want a session log.
+    Does not open or write daemon.log.
+    """
     global _SESSION_LOG_PATH
     log_path = session_log_path(app_directory)
+    if not is_session_log(log_path):
+        raise RuntimeError(f"refusing non-session log path: {log_path}")
     logger = get_logger()
     logger.handlers.clear()
     logger.setLevel(level)
@@ -63,6 +93,7 @@ def setup_session_logging(
 
 
 def shutdown_logging() -> Path | None:
+    """Flush and close all handlers on the package logger; clear session path."""
     global _SESSION_LOG_PATH
     logger = get_logger()
     for handler in list(logger.handlers):
@@ -77,3 +108,28 @@ def shutdown_logging() -> Path | None:
 def print_session_log_path(log_path: Path | None) -> None:
     if log_path is not None:
         print(f"Log file: {log_path}", file=sys.stderr)
+
+
+@contextmanager
+def session_logging_scope(
+    *,
+    app_directory: Path | None = None,
+    level: int = logging.DEBUG,
+    console: bool = True,
+) -> Iterator[Path]:
+    """Daemon-run logging scope: create session-*.log, report path, then clean up.
+
+    Prints ``Log file: …`` on entry and again on exit (including exception
+    unwinding). Closes handlers and never treats daemon.log as the session file.
+    """
+    log_path = setup_session_logging(
+        app_directory=app_directory,
+        level=level,
+        console=console,
+    )
+    print_session_log_path(log_path)
+    try:
+        yield log_path
+    finally:
+        path = shutdown_logging() or log_path
+        print_session_log_path(path)

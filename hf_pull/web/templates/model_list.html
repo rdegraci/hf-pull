@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hf-pull — Models</title>
+  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="p-4">
+  {# ModelListPage: table + Create form; Size column shows live GB / downloading. #}
+  <main
+    class="container"
+    data-hf-status-root
+    data-hf-status-url="/api/status"
+  >
+    <h1>hf-pull</h1>
+    <p class="text-secondary">Model library</p>
+    <form id="create-model-form" method="post" action="/models" class="mb-4">
+      <label for="repo_id" class="form-label">Hub repo ID</label>
+      <div class="input-group">
+        <input
+          type="text"
+          class="form-control"
+          id="repo_id"
+          name="repo_id"
+          required
+          autocomplete="off"
+          placeholder="org/model"
+        >
+        <button type="submit" class="btn btn-primary">Create</button>
+      </div>
+    </form>
+    <table class="table" id="model-list">
+      <thead>
+        <tr>
+          <th>Repo</th>
+          <th>Size</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for model in models %}
+        <tr data-repo-id="{{ model.repo_id }}">
+          <td class="model-repo-id">{{ model.repo_id }}</td>
+          <td>
+            <span
+              data-hf-size
+              data-repo-id="{{ model.repo_id }}"
+              {% if model.active %}data-hf-active="1"{% endif %}
+            >{{ model.size_label }}</span>
+          </td>
+          <td>
+            <a class="btn btn-sm btn-secondary" href="/models/{{ model.repo_id }}">Open</a>
+          </td>
+        </tr>
+        {% else %}
+        <tr id="model-list-empty">
+          <td colspan="3" class="text-secondary">No models yet. Create one above.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </main>
+  <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

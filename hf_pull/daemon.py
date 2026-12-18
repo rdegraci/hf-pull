@@ -1,6 +1,11 @@
-"""Daemon lifecycle helpers (LaunchAgent install/uninstall + start/stop/status).
+"""LaunchAgent: macOS com.hf-pull.daemon lifecycle helpers.
 
-LaunchAgent ProgramArguments: hf-pull daemon run
+Extend these helpers for install/uninstall/start/stop/restart/status/run.
+Prefer the installed hf-pull executable, falling back to python -m hf_pull;
+configure RunAtLoad and KeepAlive; send agent output to <appdir>/logs/daemon.log.
+Refuse unsupported launchd operations off macOS; keep launchctl and paths
+mockable in tests.
+
 Label: com.hf-pull.daemon
 Plist: ~/Library/LaunchAgents/com.hf-pull.daemon.plist
 """
@@ -24,8 +29,13 @@ DEFAULT_PORT = 3066
 
 
 def require_macos() -> None:
+    """Refuse launchd lifecycle ops off macOS; foreground ``daemon run`` stays available."""
     if sys.platform != "darwin":
-        raise RuntimeError("hf-pull daemon requires macOS.")
+        raise RuntimeError(
+            "LaunchAgent commands (install, uninstall, start, stop, restart, "
+            "status) require macOS. Use 'hf-pull daemon run' for foreground "
+            "on Linux or other platforms."
+        )
 
 
 def default_label() -> str:
@@ -121,10 +131,7 @@ def start() -> None:
     # Job may be unloaded after stop/bootout — bring the plist back.
     plist = default_plist_path()
     if not plist.is_file():
-        raise RuntimeError(
-            result.stderr.strip()
-            or "daemon not installed; run: hf-pull daemon install"
-        )
+        raise RuntimeError("daemon not installed; run: hf-pull daemon install")
     boot = _launchctl(["bootstrap", _domain(), str(plist)])
     if boot.returncode != 0 and "already bootstrapped" not in (boot.stderr or ""):
         loaded = _launchctl(["load", "-w", str(plist)])
@@ -192,40 +199,31 @@ def run_server() -> int:
     """Foreground Uvicorn process for daemon run / LaunchAgent."""
     import uvicorn
 
-    from hf_pull.logging_setup import (
-        get_logger,
-        print_session_log_path,
-        setup_session_logging,
-        shutdown_logging,
-    )
+    from hf_pull.logging_setup import get_logger, session_logging_scope
     from hf_pull.server import create_app
 
     app_dir = ensure_app_dir()
-    log_path = setup_session_logging(app_directory=app_dir)
-    print_session_log_path(log_path)
-    host, port = _load_config()
-    if host not in {"127.0.0.1", "localhost", "::1"}:
-        raise RuntimeError(
-            f"Refusing to bind non-loopback host {host!r}; "
-            "set host to 127.0.0.1 in config.yaml"
-        )
-    log = get_logger()
-    log.info(
-        "Daemon starting hf-pull host=%s port=%s app_dir=%s session_log=%s",
-        host,
-        port,
-        app_dir,
-        log_path,
-    )
     exit_code = 0
-    try:
-        uvicorn.run(create_app(), host=host, port=port, log_level="info")
-        log.info("Daemon uvicorn exited cleanly")
-    except Exception:
-        exit_code = 1
-        log.exception("Daemon server failed")
-        raise
-    finally:
-        path = shutdown_logging() or log_path
-        print_session_log_path(path)
+    with session_logging_scope(app_directory=app_dir) as log_path:
+        host, port = _load_config()
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise RuntimeError(
+                f"Refusing to bind non-loopback host {host!r}; "
+                "set host to 127.0.0.1 in config.yaml"
+            )
+        log = get_logger()
+        log.info(
+            "Daemon starting hf-pull host=%s port=%s app_dir=%s session_log=%s",
+            host,
+            port,
+            app_dir,
+            log_path,
+        )
+        try:
+            uvicorn.run(create_app(), host=host, port=port, log_level="info")
+            log.info("Daemon uvicorn exited cleanly")
+        except Exception:
+            exit_code = 1
+            log.exception("Daemon server failed")
+            raise
     return exit_code

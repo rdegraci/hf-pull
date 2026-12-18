@@ -1,3 +1,9 @@
+"""DaemonCli: thin argparse entry for hf-pull and python -m hf_pull.
+
+Retains --help, --version, and --show-config. Delegates daemon
+install|uninstall|start|stop|restart|status|run to hf_pull.daemon.
+"""
+
 from __future__ import annotations
 
 import argparse

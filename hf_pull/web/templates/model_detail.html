@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hf-pull — Model detail</title>
+  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="p-4">
+  {# ModelDetailPage: per-file path, size, status, transfer path, progress, retries. #}
+  <main
+    class="container"
+    data-hf-status-root
+    data-hf-status-url="/api/status?repo_id={{ repo_id|urlencode }}"
+  >
+    <p class="mb-2"><a href="/">← Models</a></p>
+    <h1>hf-pull</h1>
+    <p class="text-secondary">Model detail</p>
+    <p id="model-repo-id" data-repo-id="{{ repo_id }}">{{ repo_id }}</p>
+    <p class="mb-3">
+      <span
+        data-hf-size
+        data-repo-id="{{ repo_id }}"
+        {% if model is defined and model.active %}data-hf-active="1"{% endif %}
+      >{% if model is defined %}{{ model.size_label }}{% else %}{{ size_label }}{% endif %}</span>
+    </p>
+    <div class="mb-3 model-actions">
+      <form
+        id="update-model-form"
+        method="post"
+        action="/models/{{ repo_id }}"
+        class="d-inline"
+      >
+        <button type="submit" class="btn btn-secondary" name="action" value="update">Update</button>
+      </form>
+      <form
+        id="delete-model-form"
+        method="post"
+        action="/models/{{ repo_id }}"
+        class="d-inline"
+        onsubmit="return confirm('Delete this model folder?');"
+      >
+        <input type="hidden" name="confirmed" value="true">
+        <button type="submit" class="btn btn-danger" name="action" value="delete">Delete</button>
+      </form>
+    </div>
+    <table class="table" id="file-list">
+      <thead>
+        <tr>
+          <th>Path</th>
+          <th>Expected size</th>
+          <th>Status</th>
+          <th>Transfer path</th>
+          <th>Progress</th>
+          <th>Retries</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for file in files %}
+        <tr data-file-path="{{ file.path }}" data-file-status="{{ file.status }}">
+          <td class="file-path">{{ file.path }}</td>
+          <td class="file-expected-size">{{ file.expected_size_label }}</td>
+          <td class="file-status">{{ file.status }}</td>
+          <td class="file-transfer-path">{{ file.transfer_path }}</td>
+          <td>
+            <span data-hf-progress data-file-path="{{ file.path }}">{{ file.progress_label }}</span>
+          </td>
+          <td class="file-retry-count">{{ file.retry_count }}</td>
+        </tr>
+        {% else %}
+        <tr id="file-list-empty">
+          <td colspan="6" class="text-secondary">No files inventoried yet.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </main>
+  <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
