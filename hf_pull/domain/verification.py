@@ -75,7 +75,9 @@ class Verification:
         if actual_size != expected_size:
             return False
 
-        if not self.hash_verify or not digest:
+        # None means "no digest available"; "" and other strings must be checked
+        # when hash_verify is on (empty/malformed strings fail via _parse_digest).
+        if not self.hash_verify or digest is None:
             return True
 
         parsed = _parse_digest(digest)
