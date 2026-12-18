@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import sys
@@ -270,8 +271,10 @@ def load_operator_config(app_dir: Path | None = None) -> OperatorConfig:
             download["hang_timeout_seconds"],
             "download.hang_timeout_seconds",
         )
-    if hang_timeout_seconds <= 0:
-        raise ValueError("download.hang_timeout_seconds must be > 0")
+    if not math.isfinite(hang_timeout_seconds) or hang_timeout_seconds <= 0:
+        raise ValueError(
+            "download.hang_timeout_seconds must be a finite number > 0"
+        )
 
     hash_verify = DEFAULT_HASH_VERIFY
     if "hash_verify" in download and download["hash_verify"] is not None:

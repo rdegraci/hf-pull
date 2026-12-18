@@ -143,6 +143,8 @@ def test_printable_config_omits_token(tmp_path, monkeypatch):
         ({"download": {"size_threshold_bytes": 0}}, "size_threshold_bytes"),
         ({"download": {"hang_timeout_seconds": 0}}, "hang_timeout_seconds"),
         ({"download": {"hang_timeout_seconds": -5}}, "hang_timeout_seconds"),
+        ({"download": {"hang_timeout_seconds": float("nan")}}, "hang_timeout_seconds"),
+        ({"download": {"hang_timeout_seconds": float("inf")}}, "hang_timeout_seconds"),
         ({"download": {"hash_verify": "maybe"}}, "hash_verify"),
         ({"download": "not-a-map"}, "download"),
     ],
