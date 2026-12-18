@@ -1,0 +1,180 @@
+"""Verification and verify_file against real temporary files."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+from hf_pull.application.verify_file import verify_file
+from hf_pull.domain.verification import Verification
+
+
+def _sha256_digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def test_rejects_missing_file(tmp_path: Path) -> None:
+    missing = tmp_path / "gone.bin"
+    assert Verification().verify(missing, expected_size=0) is False
+    assert verify_file(path=missing, expected_size=0) is False
+
+
+def test_rejects_byte_count_mismatch(tmp_path: Path) -> None:
+    path = tmp_path / "partial.bin"
+    path.write_bytes(b"abc")
+    assert Verification().verify(path, expected_size=2) is False
+    assert verify_file(path=path, expected_size=10) is False
+
+
+def test_accepts_matching_zero_byte_file(tmp_path: Path) -> None:
+    path = tmp_path / "empty.bin"
+    path.write_bytes(b"")
+    assert path.stat().st_size == 0
+    assert Verification().verify(path, expected_size=0) is True
+    assert verify_file(path=path, expected_size=0) is True
+
+
+def test_accepts_matching_size_without_digest(tmp_path: Path) -> None:
+    data = b"hello-hf-pull"
+    path = tmp_path / "ok.bin"
+    path.write_bytes(data)
+    assert Verification().verify(path, expected_size=len(data)) is True
+    assert verify_file(path=path, expected_size=len(data)) is True
+
+
+def test_skips_digest_when_hash_verify_disabled(tmp_path: Path) -> None:
+    data = b"same-size-wrong-hash"
+    path = tmp_path / "skip-hash.bin"
+    path.write_bytes(data)
+    wrong = "sha256:" + ("0" * 64)
+    assert (
+        Verification(hash_verify=False).verify(
+            path, expected_size=len(data), digest=wrong
+        )
+        is True
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=len(data),
+            digest=wrong,
+            hash_verify=False,
+        )
+        is True
+    )
+
+
+def test_skips_digest_when_not_provided_even_if_hash_verify(tmp_path: Path) -> None:
+    data = b"size-only"
+    path = tmp_path / "no-digest.bin"
+    path.write_bytes(data)
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=len(data), digest=None
+        )
+        is True
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=len(data),
+            digest=None,
+            hash_verify=True,
+        )
+        is True
+    )
+
+
+def test_accepts_matching_digest_when_enabled(tmp_path: Path) -> None:
+    data = b"digest-ok-payload"
+    path = tmp_path / "digest-ok.bin"
+    path.write_bytes(data)
+    digest = _sha256_digest(data)
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=len(data), digest=digest
+        )
+        is True
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=len(data),
+            digest=digest,
+            hash_verify=True,
+        )
+        is True
+    )
+
+
+def test_rejects_wrong_digest_same_size_when_hash_verify_enabled(
+    tmp_path: Path,
+) -> None:
+    data = b"same-bytes"
+    path = tmp_path / "wrong-digest.bin"
+    path.write_bytes(data)
+    wrong = "sha256:" + ("ab" * 32)
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=len(data), digest=wrong
+        )
+        is False
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=len(data),
+            digest=wrong,
+            hash_verify=True,
+        )
+        is False
+    )
+
+
+def test_rejects_unsupported_digest_format_when_hash_verify_enabled(
+    tmp_path: Path,
+) -> None:
+    data = b"x"
+    path = tmp_path / "bad-format.bin"
+    path.write_bytes(data)
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=1, digest="not-a-digest"
+        )
+        is False
+    )
+
+
+def test_rejects_unsupported_algorithm_when_hash_verify_enabled(
+    tmp_path: Path,
+) -> None:
+    data = b"y"
+    path = tmp_path / "bad-algo.bin"
+    path.write_bytes(data)
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=1, digest="notahash:deadbeef"
+        )
+        is False
+    )
+
+
+def test_zero_byte_file_with_matching_empty_digest(tmp_path: Path) -> None:
+    path = tmp_path / "empty-digest.bin"
+    path.write_bytes(b"")
+    digest = _sha256_digest(b"")
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=0, digest=digest
+        )
+        is True
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=0,
+            digest=digest,
+            hash_verify=True,
+        )
+        is True
+    )
