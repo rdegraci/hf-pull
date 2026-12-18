@@ -42,8 +42,9 @@ def update_model(
     incomplete or missing files, including after a server or browser restart.
 
     Requires an existing library row (from create_model). Takes a download
-    claim so a simultaneous delete cannot remove the folder mid-update, and
-    refuses to start when a delete claim is already held.
+    claim before checking membership so a concurrent delete cannot remove the
+    model between those steps, keeps the claim through scheduling, and refuses
+    to start when a delete claim is already held.
     """
     if store is None:
         raise TypeError("store is required")
@@ -51,8 +52,6 @@ def update_model(
     normalized = str(repo_id).strip()
     if not normalized:
         raise ValueError("repo_id must be a non-empty string")
-    if not store.has_model(normalized):
-        raise ModelNotFoundError(f"No library row for {normalized!r}")
 
     coordinator = claims if claims is not None else default_transfer_claims()
     inventory_fn = inventory if inventory is not None else default_inventory_repo
@@ -62,9 +61,14 @@ def update_model(
         run_download if run_download is not None else default_run_model_download
     )
 
+    # Claim first, then membership under the claim. Checking membership before
+    # the claim races with delete: delete can remove the model and release
+    # between those steps, leaving update to inventory a stale row.
     coordinator.try_claim_download(normalized)
 
     try:
+        if not store.has_model(normalized):
+            raise ModelNotFoundError(f"No library row for {normalized!r}")
         hub_files = inventory_fn(normalized, **kwargs)
         reconciled = reconcile_fn(
             normalized, hub_files, store=store, **kwargs
