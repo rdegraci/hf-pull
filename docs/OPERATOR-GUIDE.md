@@ -5,7 +5,9 @@ How to install, run, and maintain **hf-pull**.
 ## Requirements
 
 - Python 3.10+
-- macOS for LaunchAgent daemon commands (Application Support app dir; Windows/Linux fallbacks exist for the app dir)
+- macOS for the LaunchAgent daemon commands (the app directory also has
+  Windows and Linux locations)
+- `curl` on `PATH` for files at or above the size threshold
 
 ## Install
 
@@ -22,88 +24,174 @@ Python module: `python -m hf_pull`
 
 ## App directory
 
-| Platform | Path |
-| --- | --- |
-| macOS | `~/Library/Application Support/hf_pull/` |
-| Windows | `%APPDATA%\hf_pull\` |
-| Linux | `${XDG_CONFIG_HOME:-~/.config}/hf_pull/` |
+| # | Platform | Path |
+| --- | --- | --- |
+| 1 | macOS | `~/Library/Application Support/hf_pull/` |
+| 2 | Windows | `%APPDATA%\hf_pull\` |
+| 3 | Linux | `${XDG_CONFIG_HOME:-~/.config}/hf_pull/` |
 
 On first run the app creates this directory. If a live file is missing, it is
 copied from the packaged example (nothing else is written):
 
-| Example in package | Live file in app dir | Role |
-| --- | --- | --- |
-| `dot_env.example` | `.env` | Secrets |
-| `config.yaml.example` | `config.yaml` | Tunable knobs |
+| # | Example in package | Live file in app dir | Role |
+| --- | --- | --- | --- |
+| 1 | `dot_env.example` | `.env` | Secrets |
+| 2 | `config.yaml.example` | `config.yaml` | Tunable knobs |
 
-If the live file already exists, it is left alone. Use `hf-pull --show-config` to print the app dir path (no session log for this flag).
+If the live file already exists, it is left alone. Use `hf-pull --show-config`
+to print the app dir path (no session log for this flag).
 
 ## Local server
 
-Default bind: `127.0.0.1:3066` (from `config.yaml`). URL: [http://127.0.0.1:3066/](http://127.0.0.1:3066/).
+Default bind: `127.0.0.1:3066` (from `config.yaml`). URL:
+[http://127.0.0.1:3066/](http://127.0.0.1:3066/).
 
-The process refuses non-loopback `host` values unless you change policy in code; keep `127.0.0.1` for normal use.
+The process refuses non-loopback `host` values; keep `127.0.0.1`.
 
 ```bash
 hf-pull daemon run
 ```
 
+| # | Page | URL |
+| --- | --- | --- |
+| 1 | Model list | `/` |
+| 2 | Settings | `/settings` |
+| 3 | Logs | `/logs` |
+| 4 | Status JSON (polled by the UI) | `/api/status` |
+
 ## Settings UI
 
-Open [http://127.0.0.1:3066/settings](http://127.0.0.1:3066/settings) (or use the Settings link from the model list).
+Open [http://127.0.0.1:3066/settings](http://127.0.0.1:3066/settings) (or the
+Settings link on the model list).
 
-Editable knobs:
+| # | Field | Config key | Default |
+| --- | --- | --- | --- |
+| 1 | Download directory | `download.dest_dir` | empty, meaning `<appdir>/downloads` |
+| 2 | Max retries | `download.max_retries` | `5` |
+| 3 | Chunk bytes | `download.chunk_bytes` | `8388608` |
+| 4 | Size threshold (bytes) | `download.size_threshold_bytes` | `48318382080` (45 GiB) |
+| 5 | Hang timeout (seconds) | `download.hang_timeout_seconds` | `120` |
+| 6 | Hugging Face token | `HF_TOKEN` in `.env` | empty |
+| 7 | Host / Port | `host` / `port` | `127.0.0.1` / `3066` |
 
-- Download directory (`download.dest_dir`; empty → `<appdir>/downloads`)
-- Max retries, chunk bytes, size threshold, hang timeout
-- Host / port (apply on next `daemon run` / restart)
-- `HF_TOKEN` (stored in app-dir `.env`; never shown back in the page)
+**Save settings** overwrites the live `config.yaml`, and updates `.env` when
+you set or clear the token. The token is never shown back in the page. A
+process environment `HF_TOKEN` wins over the file. Host and port apply after
+`hf-pull daemon restart`.
 
-Saving overwrites the live `config.yaml` (and updates `.env` when you set or clear the token). Process-environment `HF_TOKEN` still wins over the file when set.
+The old `download.hash_verify` setting was removed; Verify replaces it. An
+existing `config.yaml` that still has the key loads without error, and the key
+is ignored.
 
 ## Model actions
 
-Each row in the model library has these buttons:
+Each row in the model list has these buttons:
 
 | # | Button | What it does |
 | --- | --- | --- |
-| 1 | Open | Shows the model's files, progress, and Verify results in a modal |
+| 1 | Open | Shows each file's size, status, transfer path, progress, retries, and Verify result in a modal |
 | 2 | Update | Re-checks the Hub and downloads only missing, incomplete, or failed files |
-| 3 | Verify | Hashes every local file and compares it with the Hub (asks first) |
-| 4 | Cancel | Shown instead of Update / Verify / Delete while a download or Verify runs |
-| 5 | Delete | Removes the model folder after a browser confirm |
+| 3 | Verify | Hashes every local file and compares it with the Hub, after a confirm box |
+| 4 | Cancel | Shown instead of Update, Verify, and Delete while a download or Verify runs |
+| 5 | Delete | Removes the model folder and row after a browser confirm |
 
-Verify:
+### Create
 
-- Saves the Hub's SHA-256 for every large (LFS) file to
+**Create** opens a form for the Hub repo ID (for example `org/model`). The row
+appears at once and the download runs in the background. Creating a model
+that is already in the list works like Update and resumes from what is on
+disk.
+
+### Downloads
+
+- Each file is retried up to `max_retries` times.
+- A transfer whose file stops growing for `hang_timeout_seconds` is stopped
+  and retried.
+- Files below the size threshold use Hub HTTP downloads. Files at or above
+  it use an HTTP range-request `curl` transfer. A failure affects only that
+  file; Update retries it later.
+- Each `curl` transfer runs in its own worker process, with the same hang
+  detection, retries, and Cancel as HTTP downloads. Its partial file is
+  `<file>.part.part` in the model folder.
+- Resuming a `curl` transfer downloads the rest of the file into a temporary
+  `<file>.part.part.range-*.chunk` file, checks the server's byte range, then
+  appends it to the partial file. The resumed part is therefore written to
+  disk twice. A leftover chunk from a stopped attempt is deleted when the
+  next attempt starts.
+- During a download the Size column shows the on-disk size followed by
+  `downloading`.
+- Update compares local file sizes with the Hub. It does not hash files; use
+  Verify for that.
+
+### Verify
+
+1. Click **Verify** on the row. The confirm box shows the file count, total
+   size, and a worst-case time. The time assumes 15 MB/s on a network drive
+   (measured on an AFP NAS) and 1000 MB/s on a local disk.
+2. Click **Verify** in the box.
+3. The Size column shows progress as
+   `verifying 1.234 % (6.298 GB / 510.311 GB)`. The percent has three decimals
+   and is rounded down. Both byte numbers use the same unit (GB, MB, or KB,
+   chosen from the total). The page refreshes every 2 seconds.
+4. **Open** shows each file as `waiting`, `verifying N % (…)`, or its result.
+
+When the run ends, the row label shows the result:
+
+| # | Label | Meaning | What to do |
+| --- | --- | --- | --- |
+| 1 | `verified` | Every file matched the Hub | Nothing |
+| 2 | `N failed` | N files have the wrong size or hash | Update re-downloads them, then Verify again |
+| 3 | `N missing` | N files are not on disk | Update downloads them |
+| 4 | `verified (N not checked)` | No mismatch, but N files could not be read or had no Hub hash | Verify again; Open shows which files |
+| 5 | `verify cancelled` | Cancel was pressed | Verify again to continue |
+| 6 | `verify interrupted` | The daemon restarted during the run | Verify again to continue |
+| 7 | `verify error` | The run failed | Check the log |
+
+Details:
+
+- Verify compares against the Hub's current `main` revision.
+- It saves the Hub SHA-256 of every large (LFS) file to
   `.hf_pull_sha256sums.txt` in the model folder. From that folder,
   `shasum -a 256 -c .hf_pull_sha256sums.txt` checks the same files without
   hf-pull.
-- Small Git files have no SHA-256 on the Hub; they are checked against their
-  Git blob hash instead.
-- Results are kept in `.hf_pull_verify.json`. Files that passed before and
-  still have the same size and modified time are skipped, so a second Verify
-  only hashes new or changed files.
-- Reads one file at a time on a network drive (AFP, SMB, NFS) and two at a
-  time on a local disk.
-- Failed files are left on disk and marked; the next Update downloads them
-  again. A daemon restart during Verify shows `verify interrupted`; finished
-  results are kept.
+- Small Git files have no SHA-256 on the Hub. They are checked against their
+  Git blob hash.
+- A file whose size does not match is marked failed without being hashed.
+- Results are saved to `.hf_pull_verify.json` after every file. Files that
+  passed before and still have the same size and modified time are skipped,
+  so a second Verify only hashes new or changed files.
+- Files are checked in alphabetical order. Verify reads one file at a time on
+  a network drive (AFP, SMB, NFS) and two at a time on a local disk.
+- Failed files stay on disk and are marked. The next Update deletes and
+  re-downloads them.
+- While Verify runs, Update, Delete, and a second Verify are refused for that
+  model.
+- Neither metadata file counts toward the model size.
 
-Cancel stops a download or Verify within about a second. A cancelled
-download keeps its partial file for the next Update; a cancelled Verify keeps
-every result it already finished.
+Leave the Mac awake during a long Verify. Idle sleep set to never is enough,
+but closing a laptop lid sleeps the Mac and pauses the run.
+
+### Cancel
+
+Cancel stops a download or Verify within about a second.
+
+- A cancelled download keeps its partial file. The next Update continues it.
+  A cancelled transfer is not retried.
+- A cancelled Verify keeps every result it already finished. The next Verify
+  skips those files.
+- If nothing is running, Cancel shows a **Nothing to cancel** message.
 
 ## Daemon (LaunchAgent)
 
 macOS user LaunchAgent only (not a system LaunchDaemon).
 
-| Item | Value |
-| --- | --- |
-| Label | `com.hf-pull.daemon` |
-| Plist | `~/Library/LaunchAgents/com.hf-pull.daemon.plist` |
-| Domain | `gui/$(id -u)` |
-| Program | `hf-pull daemon run` (falls back to `python -m hf_pull daemon run`) |
+| # | Item | Value |
+| --- | --- | --- |
+| 1 | Label | `com.hf-pull.daemon` |
+| 2 | Plist | `~/Library/LaunchAgents/com.hf-pull.daemon.plist` |
+| 3 | Domain | `gui/$(id -u)` |
+| 4 | Program | `hf-pull daemon run` (falls back to `python -m hf_pull daemon run`) |
+| 5 | Output | `<appdir>/logs/daemon.log` |
 
 ```bash
 hf-pull daemon install
@@ -114,14 +202,20 @@ hf-pull daemon restart
 hf-pull daemon status
 ```
 
-`install` writes the plist with `RunAtLoad` and `KeepAlive`, and loads it via `launchctl`. `stop` boots the job out so KeepAlive does not immediately respawn it.
+`install` writes the plist with `RunAtLoad` and `KeepAlive`, and loads it via
+`launchctl`. `stop` boots the job out so KeepAlive does not immediately
+respawn it. Run `hf-pull daemon restart` after code or config changes.
+
+A restart stops any running download or Verify. Downloads resume on the next
+Update; Verify shows `verify interrupted` and resumes on the next Verify.
 
 ## Front-end security policy
 
-- No Node, npm, yarn, pnpm, or JS bundlers
-- No CDN-loaded JS/CSS
+- No Node, npm, yarn, pnpm, or JavaScript bundlers
+- No CDN-loaded JavaScript or CSS
 - Vendored **Bootstrap 5.3.3** only (`hf_pull/web/vendor/bootstrap/`)
-- All other UI is first-party HTML, CSS, and local JS
+- All other UI is first-party HTML, CSS, and local JavaScript
+- State-changing actions are POST-only; cross-origin POSTs are rejected
 
 ## Logs
 
@@ -130,26 +224,38 @@ hf-pull daemon status
 | 1 | Session | `<appdir>/logs/session-<UTC>-<id>.log` | Per-process run (`daemon run` and other CLI actions that set up logging) |
 | 2 | Daemon capture | `<appdir>/logs/daemon.log` | LaunchAgent stdout/stderr; does not replace session logs |
 
-The CLI prints `Log file: …` when a normal run **starts** and when it **exits**. Use that path for debugging.
+The CLI prints `Log file: …` when a normal run **starts** and when it
+**exits**.
 
-While `daemon run` is in the foreground, Create / Update / Delete and each
-file transfer also print INFO lines to stderr (and DEBUG to the session log),
-including:
+Create, Update, Verify, Delete, and each file transfer write INFO lines to
+stderr (captured in `daemon.log` under the LaunchAgent) and DEBUG lines to
+the session log, including:
 
 - create/update claimed, thread started, thread finished / failed
-- inventory start/complete (file count + bytes)
+- inventory start/complete (file count and bytes)
 - reconcile counts (complete / incomplete / missing)
 - download queue ready, each file begin/complete/fail, run inactive
-- download cancelled by operator
-- verify starting (files, files to hash, skipped, workers), each file result,
-  verify finished (counts and elapsed seconds)
+- `download cancelled` and `transfer cancelled` after Cancel
+- `verify starting` (files, files to hash, skipped, bytes, workers, sums file)
+- `verify file … result=…` for every file
+- `verify finished … state=… verified=… failed=… missing=… unchecked=…
+  elapsed_s=…`
+
+A fully successful Verify ends with
+`state=done … failed=0 missing=0 unchecked=0`.
+
+To follow a Verify from a terminal:
+
+```bash
+tail -f ~/Library/Application\ Support/hf_pull/logs/daemon.log | grep verify
+```
 
 If a background download dies, look for `download thread failed` or
-`download queue resolution failed` in the session log / terminal.
+`download queue resolution failed`.
 
-Operator UI: open [http://127.0.0.1:3066/logs](http://127.0.0.1:3066/logs)
-(or the **Logs** nav item) to pick a `session-*.log` / `daemon.log` and
-refresh the last N lines (default 200, max 2000).
+The [Logs page](http://127.0.0.1:3066/logs) (or the **Logs** nav item) lets
+you pick a `session-*.log` or `daemon.log` and refresh the last N lines
+(default 200, max 2000).
 
 ## CLI
 
@@ -162,7 +268,8 @@ hf-pull daemon --help
 
 ## Notes symlink (optional)
 
-If `OBSIDIAN_MAIN_VAULT` is set and that directory exists, the scaffold may create:
+If `OBSIDIAN_MAIN_VAULT` is set and that directory exists, the scaffold may
+create:
 
 `notes` → `$OBSIDIAN_MAIN_VAULT/hf-pull`
 
@@ -170,7 +277,35 @@ If `OBSIDIAN_MAIN_VAULT` is set and that directory exists, the scaffold may crea
 
 ## Troubleshooting
 
-- Missing config: delete or rename only if you intend to re-seed from examples.
+### Storage error on a network drive (macOS)
+
+Symptom: Create or Update shows a **Storage error** modal, and the log shows
+`PermissionError: [Errno 1] Operation not permitted` under the download
+folder on `/Volumes/…`.
+
+Cause: macOS privacy controls (TCC) deny the daemon's Python access to
+network volumes. The LaunchAgent runs the Python interpreter directly, so
+there is no prompt. Full Disk Access does not override a saved deny, and
+System Settings may not show a Network Volumes entry to switch on.
+
+Fix:
+
+1. Reset the network-volume decisions. This also clears the setting for
+   other apps, and they will ask again:
+
+   ```bash
+   tccutil reset SystemPolicyNetworkVolumes
+   ```
+
+2. Restart the daemon: `hf-pull daemon restart`.
+3. Click Create or Update again. If macOS asks, allow access.
+
+### Other problems
+
+- Missing config: delete or rename a live file only if you want it re-seeded
+  from the example.
 - Check the printed session log path after a failed run.
 - Daemon commands refuse clearly on non-macOS.
 - If `daemon start` says not installed, run `hf-pull daemon install` first.
+- If a row still shows Cancel after a run ended, refresh the page. The row
+  normally switches back to Update, Verify, and Delete by itself.
