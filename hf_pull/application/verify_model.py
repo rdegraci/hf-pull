@@ -36,6 +36,40 @@ NETWORK_WORKERS = 1
 LOCAL_WORKERS = 2
 
 
+def format_percent(done: int, total: int) -> str:
+    """Return ``done / total`` as ``xx.xxx`` percent, rounded down.
+
+    Rounding down keeps the value below ``100.000`` until every byte is
+    counted. Integer math avoids float rounding at the third decimal.
+    """
+    if total <= 0:
+        return "100.000"
+    scaled = min(100_000, max(0, int(done)) * 100_000 // int(total))
+    whole, fraction = divmod(scaled, 1_000)
+    return f"{whole}.{fraction:03d}"
+
+
+def format_bytes_pair(done: int, total: int) -> str:
+    """Return ``done / total`` in one decimal (SI) unit chosen from ``total``.
+
+    Both numbers share a unit so they can be compared at a glance.
+    """
+    total = max(0, int(total))
+    done = min(max(0, int(done)), total)
+    if total >= 1000**3:
+        unit, divisor = "GB", 1000**3
+    elif total >= 1000**2:
+        unit, divisor = "MB", 1000**2
+    else:
+        unit, divisor = "KB", 1000
+    return f"{done / divisor:.3f} {unit} / {total / divisor:.3f} {unit}"
+
+
+def progress_label(done: int, total: int) -> str:
+    """Return ``verifying 1.234 % (6.298 GB / 510.311 GB)``."""
+    return f"verifying {format_percent(done, total)} % ({format_bytes_pair(done, total)})"
+
+
 @dataclass
 class VerifyProgress:
     """Live progress for one running Verify (in-process only)."""
@@ -46,11 +80,6 @@ class VerifyProgress:
     expected_sizes: dict[str, int] = field(default_factory=dict)
     file_bytes: dict[str, int] = field(default_factory=dict)
     finished: set[str] = field(default_factory=set)
-
-    def percent(self) -> int:
-        if self.total_bytes <= 0:
-            return 100 if self.finished else 0
-        return min(100, int(self.done_bytes * 100 / self.total_bytes))
 
 
 _live_lock = threading.Lock()
@@ -72,15 +101,10 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _percent_label(done: int, total: int) -> str:
-    pct = 100 if total <= 0 else min(100, int(done * 100 / total))
-    return f"verifying {pct} %"
-
-
 def verify_status(repo_id: str, *, store: Any) -> dict[str, Any]:
     """Return the row label and per-file labels for ``repo_id``.
 
-    A live run reports ``verifying N %``; otherwise labels come from the
+    A live run reports ``verifying 1.234 % (6.298 GB / 510.311 GB)``; otherwise labels come from the
     saved record (``verified``, ``3 failed``, ``verify interrupted`` …).
     """
     with _live_lock:
@@ -88,7 +112,8 @@ def verify_status(repo_id: str, *, store: Any) -> dict[str, Any]:
         snapshot = None
         if live is not None:
             snapshot = (
-                live.percent(),
+                live.done_bytes,
+                live.total_bytes,
                 dict(live.expected_sizes),
                 dict(live.file_bytes),
                 set(live.finished),
@@ -101,15 +126,15 @@ def verify_status(repo_id: str, *, store: Any) -> dict[str, Any]:
     if snapshot is None:
         return {"running": False, "label": vr.summary_label(record), "files": files}
 
-    pct, expected_sizes, file_bytes, finished = snapshot
+    done, total, expected_sizes, file_bytes, finished = snapshot
     for rel, expected in expected_sizes.items():
         if rel in finished:
             continue
         if rel in file_bytes:
-            files[rel] = _percent_label(file_bytes[rel], expected)
+            files[rel] = progress_label(file_bytes[rel], expected)
         else:
             files[rel] = "waiting"
-    return {"running": True, "label": f"verifying {pct} %", "files": files}
+    return {"running": True, "label": progress_label(done, total), "files": files}
 
 
 def _default_workers(model_dir: Path, detect_network: Callable[[Path], bool]) -> int:

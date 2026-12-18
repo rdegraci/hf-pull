@@ -334,7 +334,38 @@ def test_cancel_does_not_advance_percent_or_save_per_skipped_file(
     # Start, config.json, the file cancelled mid-hash, and the final save.
     assert len(saves) == 4
     total = len(SMALL) + 6 * len(BIG)
-    assert saves[-1] == f"verifying {len(SMALL) * 100 // total} %"
+    pct = len(SMALL) * 100_000 // total
+    assert saves[-1] == (
+        f"verifying {pct // 1_000}.{pct % 1_000:03d} % "
+        f"({len(SMALL) / 1000:.3f} KB / {total / 1000:.3f} KB)"
+    )
+
+
+def test_format_percent_has_three_decimals_and_rounds_down() -> None:
+    from hf_pull.application.verify_model import format_percent
+
+    assert format_percent(0, 100) == "0.000"
+    assert format_percent(1, 3) == "33.333"
+    assert format_percent(2, 3) == "66.666"
+    assert format_percent(1, 510_311_062_017) == "0.000"
+    assert format_percent(50_000_000, 510_311_062_017) == "0.009"
+    assert format_percent(99, 100) == "99.000"
+    assert format_percent(99_999, 100_000) == "99.999"
+    assert format_percent(100, 100) == "100.000"
+    assert format_percent(150, 100) == "100.000"
+    assert format_percent(0, 0) == "100.000"
+
+
+def test_progress_label_shows_percent_and_matching_units() -> None:
+    from hf_pull.application.verify_model import progress_label
+
+    total = 510_311_062_017
+    assert progress_label(6_298_000_000, total) == (
+        "verifying 1.234 % (6.298 GB / 510.311 GB)"
+    )
+    assert progress_label(0, 5_000_000) == "verifying 0.000 % (0.000 MB / 5.000 MB)"
+    assert progress_label(500, 2_000) == "verifying 25.000 % (0.500 KB / 2.000 KB)"
+    assert progress_label(9, 3) == "verifying 100.000 % (0.003 KB / 0.003 KB)"
 
 
 def test_network_estimate_uses_slow_nas_rate() -> None:
@@ -380,7 +411,9 @@ def test_live_verify_reports_percent_and_holds_claim(
     status = verify_status(REPO, store=store)
     assert status["running"] is True
     assert status["label"].startswith("verifying ")
-    assert status["files"]["model.safetensors"] == "verifying 0 %"
+    assert status["files"]["model.safetensors"] == (
+        f"verifying 0.000 % (0.000 KB / {len(BIG) / 1000:.3f} KB)"
+    )
     assert claims.claim_kind(REPO) is ClaimKind.VERIFY
     gate.set()
     deadline = time.monotonic() + 5
