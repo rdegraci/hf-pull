@@ -13,6 +13,7 @@ from hf_pull.application.build_work_queue import (
     build_work_queue as default_build_work_queue,
 )
 from hf_pull.application.select_transfer_path import (
+    select_path_kwargs,
     select_transfer_path as default_select_transfer_path,
 )
 from hf_pull.application.transfer_claims import ModelBusyError
@@ -455,7 +456,7 @@ def _process_work_item(
     )
     _update_file_record(repo_id, record, store=store)
 
-    transfer_path = select_path(expected_size, **kwargs)
+    transfer_path = select_path(expected_size, **select_path_kwargs(kwargs))
     record.transfer_path = transfer_path
     _update_file_record(repo_id, record, store=store)
     _logger.info(

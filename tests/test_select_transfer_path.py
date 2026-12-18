@@ -116,3 +116,32 @@ def test_boolean_threshold_rejected():
         PathPolicy(threshold_bytes=True)
     with pytest.raises(ValueError, match="threshold_bytes must be an integer"):
         select_transfer_path(1, threshold_bytes=False)
+
+
+def test_misspelled_threshold_override_rejected():
+    """Misspelled overrides must not silently use the default threshold.
+
+    ``size_threshold_byte`` (missing trailing ``s``) used to be ignored, so
+    ``select_transfer_path(1000, size_threshold_byte=1000)`` returned ``http``
+    under the 45 GB default. With the documented ``size_threshold_bytes`` name,
+    the same size selects ``large_file``.
+    """
+    with pytest.raises(TypeError, match="unexpected keyword arguments"):
+        select_transfer_path(1000, size_threshold_byte=1000)
+
+    assert (
+        select_transfer_path(1000, size_threshold_bytes=1000)
+        == TRANSFER_PATH_LARGE_FILE
+    )
+
+
+def test_policy_kwarg_still_takes_precedence_over_threshold_overrides():
+    policy = PathPolicy(threshold_bytes=10)
+    assert (
+        select_transfer_path(9, policy=policy, threshold_bytes=1_000_000)
+        == TRANSFER_PATH_HTTP
+    )
+    assert (
+        select_transfer_path(10, policy=policy, size_threshold_bytes=1)
+        == TRANSFER_PATH_LARGE_FILE
+    )
