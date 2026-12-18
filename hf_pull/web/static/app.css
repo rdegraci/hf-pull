@@ -1,1 +1,22 @@
 /* First-party styles for hf-pull */
+
+#model-list [data-hf-size],
+#file-list [data-hf-progress],
+[data-hf-size] {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#file-list .file-path,
+#model-list .model-repo-id {
+  word-break: break-all;
+}
+
+#file-list .file-transfer-path,
+#file-list .file-status {
+  white-space: nowrap;
+}
+
+.model-actions form + form {
+  margin-left: 0.5rem;
+}

@@ -19,7 +19,15 @@
     <form id="create-model-form" method="post" action="/models" class="mb-4">
       <label for="repo_id" class="form-label">Hub repo ID</label>
       <div class="input-group">
-        <input type="text" class="form-control" id="repo_id" name="repo_id" required>
+        <input
+          type="text"
+          class="form-control"
+          id="repo_id"
+          name="repo_id"
+          required
+          autocomplete="off"
+          placeholder="org/model"
+        >
         <button type="submit" class="btn btn-primary">Create</button>
       </div>
     </form>
@@ -34,13 +42,21 @@
       <tbody>
         {% for model in models %}
         <tr data-repo-id="{{ model.repo_id }}">
-          <td>{{ model.repo_id }}</td>
+          <td class="model-repo-id">{{ model.repo_id }}</td>
           <td>
-            <span data-hf-size data-repo-id="{{ model.repo_id }}">{{ model.size_label }}</span>
+            <span
+              data-hf-size
+              data-repo-id="{{ model.repo_id }}"
+              {% if model.active %}data-hf-active="1"{% endif %}
+            >{{ model.size_label }}</span>
           </td>
           <td>
             <a class="btn btn-sm btn-secondary" href="/models/{{ model.repo_id }}">Open</a>
           </td>
+        </tr>
+        {% else %}
+        <tr id="model-list-empty">
+          <td colspan="3" class="text-secondary">No models yet. Create one above.</td>
         </tr>
         {% endfor %}
       </tbody>

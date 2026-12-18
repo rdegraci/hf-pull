@@ -28,6 +28,7 @@ from hf_pull.application.transfer_claims import (
     TransferClaims,
 )
 from hf_pull.domain.file_status import FileStatus
+from hf_pull.domain.path_policy import DEFAULT_SIZE_THRESHOLD_BYTES
 from hf_pull.domain.work_item import WorkItem
 
 
@@ -43,7 +44,19 @@ def _progress_label(progress_bytes: int, expected_size: int) -> str:
 
 
 def _expected_size_label(expected_size: int) -> str:
-    return format_size_gb(expected_size).removesuffix(" GB") + " GB"
+    """Decimal GB to three places for the Expected size column."""
+    return format_size_gb(expected_size)
+
+
+def _fallback_transfer_path(expected_size: int, kwargs: dict[str, Any]) -> str:
+    """Apply PathPolicy threshold when select_transfer_path is not yet wired."""
+    threshold = int(
+        kwargs.get(
+            "size_threshold_bytes",
+            kwargs.get("threshold_bytes", DEFAULT_SIZE_THRESHOLD_BYTES),
+        )
+    )
+    return "http" if int(expected_size) < threshold else "large_file"
 
 
 def _model_is_active(
@@ -77,9 +90,11 @@ def _file_rows_from_reconciled(
             try:
                 transfer_path = select_path(expected, **kwargs)
             except NotImplementedError:
-                transfer_path = ""
+                transfer_path = _fallback_transfer_path(expected, kwargs)
         if transfer_path is None:
             transfer_path = ""
+        elif not transfer_path and item.status.needs_download:
+            transfer_path = _fallback_transfer_path(expected, kwargs)
 
         if record is not None:
             progress_bytes = int(record.progress_bytes)
