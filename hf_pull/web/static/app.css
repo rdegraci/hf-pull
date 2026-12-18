@@ -1,4 +1,12 @@
-/* First-party styles for hf-pull */
+/* First-party styles for hf-pull (Bootstrap data-bs-theme="dark") */
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  min-height: 100vh;
+}
 
 .navbar-brand {
   font-weight: 600;

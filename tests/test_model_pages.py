@@ -339,6 +339,7 @@ def test_jinja_model_list_escapes_repo_names_and_exposes_status_targets(
 
     assert 'id="create-model-form"' in html
     assert 'name="repo_id"' in html
+    assert 'data-bs-theme="dark"' in html
     assert 'class="navbar' in html
     assert 'href="/settings"' in html
     assert 'data-hf-status-root' in html

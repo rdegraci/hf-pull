@@ -120,6 +120,7 @@ def test_settings_page_get_and_save(client: TestClient, app_dir: Path, tmp_path:
     assert page.status_code == 200
     assert "Download directory" in page.text
     assert "Settings" in page.text
+    assert 'data-bs-theme="dark"' in page.text
     assert 'class="navbar' in page.text
     assert 'navbar-brand' in page.text
     assert 'href="/"' in page.text
