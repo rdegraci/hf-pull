@@ -11,3 +11,9 @@ download:
   dest_dir: ""
   max_retries: 5
   chunk_bytes: 8388608
+  # Files at/above this size use the large-file path (~45 GB under Hub ~50 GB HTTP).
+  size_threshold_bytes: 48318382080
+  # Seconds with no on-disk size growth before hang terminate + retry.
+  hang_timeout_seconds: 120
+  # When true, also check digests when the Hub provides them.
+  hash_verify: false
