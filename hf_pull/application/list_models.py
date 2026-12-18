@@ -11,11 +11,12 @@ from hf_pull.application.run_model_download import (
 )
 from hf_pull.application.transfer_claims import ClaimKind, TransferClaims
 
-_GB = 1024**3
+# Decimal (SI) gigabyte for Size-column labels: N.NNN GB.
+_GB = 1000**3
 
 
 def format_size_gb(size_bytes: int) -> str:
-    """Format on-disk bytes as ``N.NNN GB`` for the Size column."""
+    """Format on-disk bytes as decimal ``N.NNN GB`` for the Size column."""
     return f"{max(0, int(size_bytes)) / _GB:.3f} GB"
 
 
