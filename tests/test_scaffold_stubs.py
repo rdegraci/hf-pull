@@ -115,16 +115,19 @@ def test_application_functions_are_callables_and_raise():
         == "a.bin"
     )
 
-    # create/update/delete are implemented — require store= (TypeError without).
+    # create/update/delete/run_model_download are implemented — require store=.
     assert callable(create_model.create_model)
     assert callable(update_model.update_model)
     assert callable(delete_model.delete_model)
+    assert callable(run_model_download.run_model_download)
     with pytest.raises(TypeError):
         create_model.create_model("org/model")
     with pytest.raises(TypeError):
         update_model.update_model("org/model")
     with pytest.raises(TypeError):
         delete_model.delete_model("org/model")
+    with pytest.raises(TypeError):
+        run_model_download.run_model_download("org/model")
 
     modules = [
         inventory_repo.inventory_repo,
@@ -132,7 +135,6 @@ def test_application_functions_are_callables_and_raise():
         transfer_one_file.transfer_one_file,
         watch_for_hang.watch_for_hang,
         verify_file.verify_file,
-        run_model_download.run_model_download,
         list_models.list_models,
         get_model_detail.get_model_detail,
     ]
