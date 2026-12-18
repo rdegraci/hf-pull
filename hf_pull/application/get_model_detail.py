@@ -171,14 +171,17 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
     size_bytes = int(store.local_size(normalized))
     active = _model_is_active(normalized, claims=claims)
     state = get_download_state(normalized, store=store)
+    activity = model_activity(normalized, claims=claims)
     return {
         "repo_id": normalized,
         "size_bytes": size_bytes,
-        "size_label": size_label_for(normalized, size_bytes, active=active),
+        "size_label": size_label_for(
+            normalized, size_bytes, active=active, queued=activity == "queued"
+        ),
         "active": active,
         "downloading": active,
         "blocking_file": None if state is None else state.blocking_file,
-        "activity": model_activity(normalized, claims=claims),
+        "activity": activity,
         "verify_label": verify["label"],
         "files": files,
     }

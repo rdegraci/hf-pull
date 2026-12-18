@@ -92,7 +92,7 @@ Each row in the model list has these buttons:
 | 1 | Open | Shows each file's size, status, transfer path, progress, retries, and Verify result in a modal |
 | 2 | Update | Re-checks the Hub and downloads only missing, incomplete, or failed files |
 | 3 | Verify | Hashes every local file and compares it with the Hub, after a confirm box |
-| 4 | Cancel | Shown instead of Update, Verify, and Delete while a download or Verify runs |
+| 4 | Cancel | Shown instead of Update, Verify, and Delete while a download is running or queued, or a Verify runs |
 | 5 | Delete | Removes the model folder and row after a browser confirm |
 
 ### Create
@@ -104,6 +104,10 @@ disk.
 
 ### Downloads
 
+- Only one model downloads at a time. A Create or Update for another model
+  waits with `queued` after its size and starts automatically, in the order
+  they were added. Cancel removes a queued model from the line before it
+  starts. Verify does not wait for the line.
 - Each file is retried up to `max_retries` times.
 - A transfer whose file stops growing for `hang_timeout_seconds` is stopped
   and retried.
@@ -179,6 +183,7 @@ Cancel stops a download or Verify within about a second.
   A cancelled transfer is not retried.
 - A cancelled Verify keeps every result it already finished. The next Verify
   skips those files.
+- A queued download is removed from the line without downloading anything.
 - If nothing is running, Cancel shows a **Nothing to cancel** message.
 
 ## Daemon (LaunchAgent)
@@ -206,8 +211,8 @@ hf-pull daemon status
 `launchctl`. `stop` boots the job out so KeepAlive does not immediately
 respawn it. Run `hf-pull daemon restart` after code or config changes.
 
-A restart stops any running download or Verify. Downloads resume on the next
-Update; Verify shows `verify interrupted` and resumes on the next Verify.
+A restart stops any running download or Verify and empties the download
+line. Downloads, including queued ones, resume on the next Update; Verify shows `verify interrupted` and resumes on the next Verify.
 
 ## Front-end security policy
 
@@ -235,6 +240,8 @@ the session log, including:
 - inventory start/complete (file count and bytes)
 - reconcile counts (complete / incomplete / missing)
 - download queue ready, each file begin/complete/fail, run inactive
+- `download queued … position=N`, `download slot acquired`, `download slot
+  released`, and `download cancelled while queued`
 - `download cancelled` and `transfer cancelled` after Cancel
 - `verify starting` (files, files to hash, skipped, bytes, workers, sums file)
 - `verify file … result=…` for every file

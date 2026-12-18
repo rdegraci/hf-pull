@@ -702,7 +702,7 @@ def test_list_page_shows_verify_modal_and_swaps_buttons(
     assert f'data-hf-verify-model="{REPO}"' in idle_html
     assert 'data-hf-verify-files="2"' in idle_html
     assert "data-hf-verify-estimate=\"Up to " in idle_html
-    assert 'data-hf-show-when="download verify"' in idle_html
+    assert 'data-hf-show-when="download queued verify"' in idle_html
     assert 'data-hf-busy-label="Cancelling…"' in idle_html
 
     def _cancel_form(html: str) -> str:

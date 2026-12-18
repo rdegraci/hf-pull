@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from hf_pull.application.create_model import default_transfer_claims
+from hf_pull.application.download_slot import default_download_slot
 from hf_pull.application.run_model_download import (
     get_download_state,
     is_download_active,
@@ -38,10 +39,14 @@ def format_size_gb(size_bytes: int) -> str:
     return f"{n / _GB:.3f} GB"
 
 
-def size_label_for(repo_id: str, size_bytes: int, *, active: bool) -> str:
-    """Idle: on-disk size. Active: append `` downloading``."""
+def size_label_for(
+    repo_id: str, size_bytes: int, *, active: bool, queued: bool = False
+) -> str:
+    """Idle: on-disk size. Queued: append `` queued``. Active: `` downloading``."""
     del repo_id  # reserved for callers that key labels by repo
     label = format_size_gb(size_bytes)
+    if queued:
+        return f"{label} queued"
     if active:
         return f"{label} downloading"
     return label
@@ -66,10 +71,22 @@ def verify_estimate_label(size_bytes: int, *, network: bool) -> str:
     return f"Up to {format_duration(size_bytes / rate)} on a {where}"
 
 
-def model_activity(repo_id: str, *, claims: TransferClaims | None) -> str:
-    """Return ``download``, ``verify``, ``delete``, or ``idle`` for a model."""
+QUEUED = "queued"
+
+
+def model_activity(
+    repo_id: str, *, claims: TransferClaims | None, slot: Any = None
+) -> str:
+    """Return ``download``, ``queued``, ``verify``, ``delete``, or ``idle``.
+
+    ``queued`` is a download claim still waiting for the download slot.
+    """
     coordinator = claims if claims is not None else default_transfer_claims()
     kind = coordinator.claim_kind(repo_id)
+    if kind is ClaimKind.DOWNLOAD:
+        waiting = slot if slot is not None else default_download_slot()
+        if waiting.is_queued(repo_id):
+            return QUEUED
     if kind is not None:
         return kind.value
     if is_download_active(repo_id):
@@ -101,6 +118,7 @@ def list_models(**kwargs: Any) -> list[dict[str, Any]]:
     if store is None:
         raise TypeError("store is required")
     claims = kwargs.pop("claims", None)
+    slot = kwargs.pop("slot", None)
     with_estimate = bool(kwargs.pop("with_verify_estimate", False))
     detect_network = kwargs.pop("detect_network", is_network_path)
     del kwargs  # reserved for forward-compatible callers
@@ -120,16 +138,19 @@ def list_models(**kwargs: Any) -> list[dict[str, Any]]:
         if with_estimate and callable(usage):
             file_count = int(usage(repo_id)[1])
         active = _model_is_active(repo_id, claims=claims)
+        activity = model_activity(repo_id, claims=claims, slot=slot)
         state = get_download_state(repo_id, store=store)
         row: dict[str, Any] = {
             "repo_id": repo_id,
             "size_bytes": size_bytes,
-            "size_label": size_label_for(repo_id, size_bytes, active=active),
+            "size_label": size_label_for(
+                repo_id, size_bytes, active=active, queued=activity == QUEUED
+            ),
             "size_text": format_size_gb(size_bytes),
             "active": active,
             "downloading": active,
             "blocking_file": None if state is None else state.blocking_file,
-            "activity": model_activity(repo_id, claims=claims),
+            "activity": activity,
             "verify_label": verify_status(repo_id, store=store)["label"],
             "file_count": file_count,
         }

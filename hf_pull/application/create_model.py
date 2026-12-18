@@ -9,6 +9,10 @@ from typing import Any, Callable
 from hf_pull.application.build_work_queue import (
     build_work_queue as default_build_work_queue,
 )
+from hf_pull.application.download_slot import (
+    DownloadSlot,
+    default_download_slot,
+)
 from hf_pull.application.inventory_repo import (
     inventory_repo as default_inventory_repo,
 )
@@ -52,6 +56,7 @@ def create_model(
     build_queue: Callable[..., list[WorkItem]] | None = None,
     run_download: Callable[..., None] | None = None,
     claims: TransferClaims | None = None,
+    slot: DownloadSlot | None = None,
     background: bool = True,
     **kwargs: Any,
 ) -> ModelRepo:
@@ -101,8 +106,16 @@ def create_model(
 
     cancel_kwargs = cancel_kwargs_for(coordinator, repo.repo_id)
 
+    download_slot = slot if slot is not None else default_download_slot()
+
     def _run() -> None:
+        acquired = False
         try:
+            download_slot.acquire(
+                repo.repo_id,
+                should_cancel=cancel_kwargs.get("should_cancel"),
+            )
+            acquired = True
             _log.info("create download thread starting repo=%s", repo.repo_id)
             download_fn(
                 repo.repo_id,
@@ -120,6 +133,8 @@ def create_model(
             _log.exception("create download thread failed repo=%s", repo.repo_id)
             raise
         finally:
+            if acquired:
+                download_slot.release(repo.repo_id)
             coordinator.release(repo.repo_id)
             _log.info("create released download claim repo=%s", repo.repo_id)
 

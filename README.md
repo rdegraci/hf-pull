@@ -32,6 +32,8 @@ file and compares it with the Hub's SHA-256 or Git hash.
 ## Features
 
 - **Background downloads** with per-file retries and a hang timeout.
+- **One model at a time**: other models wait as `queued` and start in the
+  order they were added.
 - **Resume**: Update re-checks the Hub and downloads only missing,
   incomplete, or failed files.
 - **Oversized files** (at or above about 45 GB) use an HTTP range-request
@@ -92,14 +94,14 @@ Each row in the model list has these buttons:
 | 1 | Open | Shows each file's size, status, transfer path, progress, retries, and Verify result |
 | 2 | Update | Re-checks the Hub and downloads only missing, incomplete, or failed files |
 | 3 | Verify | Hashes every local file and compares it with the Hub, after a confirm box |
-| 4 | Cancel | Replaces Update, Verify, and Delete while a download or Verify runs |
+| 4 | Cancel | Replaces Update, Verify, and Delete while a download is running or queued, or a Verify runs |
 | 5 | Delete | Removes the model folder and row after a browser confirm |
 
 Clicking **Create** for a model that is already in the list works like
 Update: it resumes from what is on disk.
 
 The Size column updates every 2 seconds. It shows the on-disk size, adds
-`downloading` during a download, and shows the Verify percent and bytes during
+`downloading` during a download, `queued` while waiting for another model, and shows the Verify percent and bytes during
 a Verify.
 
 ## Verify

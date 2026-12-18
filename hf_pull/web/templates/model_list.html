@@ -2,7 +2,8 @@
 {% block title %}hf-pull — Models{% endblock %}
 {% block body %}
   {# ModelListPage: Create opens modal; Size column shows KB/MB/GB + downloading
-     and the last Verify label. Row buttons swap between idle (Update, Verify,
+     (or queued while waiting for the single download slot) and the last
+     Verify label. Row buttons swap between idle (Update, Verify,
      Delete) and busy (Cancel) via data-hf-show-when + StatusPoller. #}
   <main
     class="container py-4"
@@ -51,7 +52,7 @@
           </td>
           <td>
             {% set idle = model.activity == "idle" %}
-            {% set busy = model.activity in ["download", "verify"] %}
+            {% set busy = model.activity in ["download", "queued", "verify"] %}
             <div class="model-actions d-flex flex-wrap gap-2">
               <button
                 type="button"
@@ -88,7 +89,7 @@
                 class="cancel-model-form m-0"
                 method="post"
                 action="/models/{{ model.repo_id }}"
-                data-hf-show-when="download verify"
+                data-hf-show-when="download queued verify"
                 data-repo-id="{{ model.repo_id }}"
                 {% if not busy %}hidden{% endif %}
               >
