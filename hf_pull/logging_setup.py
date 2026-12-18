@@ -127,8 +127,8 @@ def session_logging_scope(
         level=level,
         console=console,
     )
-    print_session_log_path(log_path)
     try:
+        print_session_log_path(log_path)
         yield log_path
     finally:
         path = shutdown_logging() or log_path

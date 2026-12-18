@@ -109,6 +109,32 @@ def test_session_logging_scope_prints_path_on_exception_unwinding(
     assert not any(isinstance(h, logging.FileHandler) for h in get_logger().handlers)
 
 
+def test_session_logging_scope_cleans_up_when_entry_announcement_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Entry Log file print must not skip shutdown_logging on write failure."""
+    real_print = logging_setup.print_session_log_path
+    call_count = 0
+
+    def fail_first_announcement(log_path: Path | None) -> None:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise OSError("stderr closed")
+        real_print(log_path)
+
+    monkeypatch.setattr(logging_setup, "print_session_log_path", fail_first_announcement)
+
+    with pytest.raises(OSError, match="stderr closed"):
+        with session_logging_scope(app_directory=tmp_path, console=False):
+            pytest.fail("must not enter body when entry announcement fails")
+
+    assert call_count >= 1
+    assert get_session_log_path() is None
+    assert get_logger().handlers == []
+
+
 def test_print_session_log_path_skips_none(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
