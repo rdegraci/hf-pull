@@ -316,17 +316,16 @@ def test_run_server_available_without_macos_gate(monkeypatch, tmp_path):
     monkeypatch.setattr(daemon, "ensure_app_dir", lambda: app_dir)
     monkeypatch.setattr(daemon, "_load_config", lambda: ("127.0.0.1", 3066))
 
+    from contextlib import contextmanager
+
     session_log = app_dir / "logs" / "session-test.log"
-    monkeypatch.setattr(
-        "hf_pull.logging_setup.setup_session_logging",
-        lambda app_directory=None: session_log,
-    )
-    monkeypatch.setattr(
-        "hf_pull.logging_setup.print_session_log_path",
-        lambda path: None,
-    )
+
+    @contextmanager
+    def fake_scope(*, app_directory=None, **_kwargs):
+        yield session_log
+
+    monkeypatch.setattr("hf_pull.logging_setup.session_logging_scope", fake_scope)
     monkeypatch.setattr("hf_pull.logging_setup.get_logger", lambda: MagicMock())
-    monkeypatch.setattr("hf_pull.logging_setup.shutdown_logging", lambda: None)
     monkeypatch.setattr("uvicorn.run", lambda *a, **k: None)
     monkeypatch.setattr("hf_pull.server.create_app", lambda: MagicMock())
 
