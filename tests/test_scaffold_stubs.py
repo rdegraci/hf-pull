@@ -137,13 +137,19 @@ def test_application_functions_are_callables_and_raise():
 
     assert inventory_repo.inventory_repo("org/model", client=_EmptyHub()) == []
 
+    # list_models / get_model_detail are implemented — require store=.
+    assert callable(list_models.list_models)
+    assert callable(get_model_detail.get_model_detail)
+    with pytest.raises(TypeError):
+        list_models.list_models()
+    with pytest.raises(TypeError):
+        get_model_detail.get_model_detail("org/model")
+
     modules = [
         select_transfer_path.select_transfer_path,
         transfer_one_file.transfer_one_file,
         watch_for_hang.watch_for_hang,
         verify_file.verify_file,
-        list_models.list_models,
-        get_model_detail.get_model_detail,
     ]
     for fn in modules:
         assert callable(fn)
@@ -162,8 +168,6 @@ def test_application_functions_are_callables_and_raise():
                 fn(path=Path("/tmp/a.bin"))
             elif fn is select_transfer_path.select_transfer_path:
                 fn(1)
-            elif fn is list_models.list_models:
-                fn()
             else:
                 fn("org/model")
 

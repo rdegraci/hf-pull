@@ -1,23 +1,95 @@
 """Server: FastAPI create_app wiring for static mounts, Jinja pages, and routes.
 
-Maps model CRUD and status routes to application functions as slices land.
+Maps model CRUD and status routes to application functions.
 User Interface must not touch persistence directly — go through Application.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlparse
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Form, HTTPException, Request, status
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from starlette.requests import Request
-from starlette.responses import HTMLResponse
+from starlette.responses import HTMLResponse, Response
+
+from hf_pull.application.create_model import (
+    create_model as app_create_model,
+    default_transfer_claims,
+)
+from hf_pull.application.delete_model import delete_model as app_delete_model
+from hf_pull.application.get_model_detail import (
+    get_model_detail as app_get_model_detail,
+)
+from hf_pull.application.list_models import list_models as app_list_models
+from hf_pull.application.transfer_claims import (
+    DeleteNotConfirmedError,
+    ModelBusyError,
+    ModelNotFoundError,
+    TransferClaimError,
+    TransferClaims,
+)
+from hf_pull.application.update_model import update_model as app_update_model
+from hf_pull.infrastructure.download_store import DownloadStore
+from hf_pull.paths import load_operator_config
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 
 
-def create_app() -> FastAPI:
+def _default_store() -> DownloadStore:
+    config = load_operator_config()
+    return DownloadStore(config.dest_dir)
+
+
+def _same_origin(request: Request) -> bool:
+    """Reject cross-origin browser POSTs; allow non-browser clients without Origin."""
+    origin = request.headers.get("origin")
+    if origin:
+        parsed = urlparse(origin)
+        if parsed.scheme and parsed.netloc:
+            return (
+                parsed.scheme == request.url.scheme
+                and parsed.netloc == request.headers.get("host", request.url.netloc)
+            )
+        return False
+
+    referer = request.headers.get("referer")
+    if referer:
+        parsed = urlparse(referer)
+        if parsed.scheme and parsed.netloc:
+            return (
+                parsed.scheme == request.url.scheme
+                and parsed.netloc == request.headers.get("host", request.url.netloc)
+            )
+    # No Origin/Referer: treat as non-browser (curl, TestClient) — allow.
+    return True
+
+
+def _require_same_origin(request: Request) -> None:
+    if not _same_origin(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-origin state-changing requests are not allowed",
+        )
+
+
+def create_app(
+    *,
+    store: Any | None = None,
+    claims: TransferClaims | None = None,
+    run_download: Callable[..., None] | None = None,
+    inventory: Callable[..., list[Any]] | None = None,
+    reconcile: Callable[..., list[Any]] | None = None,
+    background: bool = True,
+) -> FastAPI:
+    """Build the FastAPI app.
+
+    Optional ``store`` / ``claims`` / transfer hooks support TestClient smoke
+    tests with a temporary library and without live Hub or Uvicorn side effects.
+    """
     app = FastAPI(title="hf-pull")
     templates = Jinja2Templates(directory=str(WEB_ROOT / "templates"))
     app.mount(
@@ -31,10 +103,205 @@ def create_app() -> FastAPI:
         name="static",
     )
 
+    def _store() -> Any:
+        return store if store is not None else _default_store()
+
+    def _claims() -> TransferClaims:
+        return claims if claims is not None else default_transfer_claims()
+
+    def _command_kwargs() -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "store": _store(),
+            "claims": _claims(),
+            "background": background,
+        }
+        if run_download is not None:
+            kwargs["run_download"] = run_download
+        if inventory is not None:
+            kwargs["inventory"] = inventory
+        if reconcile is not None:
+            kwargs["reconcile"] = reconcile
+        return kwargs
+
     @app.get("/", response_class=HTMLResponse)
-    async def index(request: Request) -> HTMLResponse:
-        # Starlette: TemplateResponse(request, name, context=None)
-        return templates.TemplateResponse(request, "index.html")
+    async def model_list_page(request: Request) -> HTMLResponse:
+        models = app_list_models(store=_store(), claims=_claims())
+        return templates.TemplateResponse(
+            request,
+            "model_list.html",
+            {"models": models},
+        )
+
+    @app.get("/models/{repo_id:path}", response_class=HTMLResponse)
+    async def model_detail_page(request: Request, repo_id: str) -> HTMLResponse:
+        try:
+            detail = app_get_model_detail(
+                repo_id,
+                store=_store(),
+                claims=_claims(),
+                inventory=inventory,
+                reconcile=reconcile,
+            )
+        except ModelNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+        return templates.TemplateResponse(
+            request,
+            "model_detail.html",
+            {
+                "repo_id": detail["repo_id"],
+                "files": detail["files"],
+                "model": detail,
+            },
+        )
+
+    @app.post("/models")
+    async def create_model_form(
+        request: Request,
+        repo_id: str = Form(...),
+    ) -> Response:
+        _require_same_origin(request)
+        normalized = repo_id.strip()
+        if not normalized:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="repo_id is required",
+            )
+        try:
+            app_create_model(normalized, **_command_kwargs())
+        except TransferClaimError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+        return RedirectResponse(
+            url=f"/models/{normalized}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @app.post("/models/{repo_id:path}")
+    async def model_action_form(
+        request: Request,
+        repo_id: str,
+        action: str = Form(...),
+        confirmed: str | None = Form(None),
+    ) -> Response:
+        _require_same_origin(request)
+        action_name = action.strip().lower()
+        kwargs = _command_kwargs()
+
+        if action_name == "update":
+            try:
+                app_update_model(repo_id, **kwargs)
+            except ModelNotFoundError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=str(exc),
+                ) from exc
+            except TransferClaimError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=str(exc),
+                ) from exc
+            return RedirectResponse(
+                url=f"/models/{repo_id}",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+        if action_name == "delete":
+            # Detail form posts after browser confirm(). Treat missing confirmed
+            # as True; explicit false-like values reject without deleting.
+            if confirmed is None:
+                is_confirmed = True
+            else:
+                is_confirmed = str(confirmed).strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
+            try:
+                app_delete_model(
+                    repo_id,
+                    store=kwargs["store"],
+                    claims=kwargs["claims"],
+                    confirmed=is_confirmed,
+                )
+            except DeleteNotConfirmedError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                ) from exc
+            except ModelNotFoundError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=str(exc),
+                ) from exc
+            except ModelBusyError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=str(exc),
+                ) from exc
+            return RedirectResponse(
+                url="/",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown action {action!r}",
+        )
+
+    @app.get("/api/status")
+    async def api_status(repo_id: str | None = None) -> JSONResponse:
+        library = _store()
+        claim_box = _claims()
+        models = app_list_models(store=library, claims=claim_box)
+        payload: dict[str, Any] = {
+            "models": [
+                {
+                    "repo_id": row["repo_id"],
+                    "size_label": row["size_label"],
+                    "active": row["active"],
+                }
+                for row in models
+            ],
+            "files": [],
+        }
+        if repo_id:
+            try:
+                detail = app_get_model_detail(
+                    repo_id,
+                    store=library,
+                    claims=claim_box,
+                    inventory=inventory,
+                    reconcile=reconcile,
+                )
+            except ModelNotFoundError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=str(exc),
+                ) from exc
+            payload["files"] = [
+                {
+                    "path": file_row["path"],
+                    "progress_label": file_row["progress_label"],
+                    "status": file_row["status"],
+                    "transfer_path": file_row["transfer_path"],
+                    "retry_count": file_row["retry_count"],
+                }
+                for file_row in detail["files"]
+            ]
+        return JSONResponse(payload)
+
+    # Destructive / state-changing verbs must not be reachable via GET.
+    @app.get("/models")
+    async def models_get_rejected() -> None:
+        raise HTTPException(
+            status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
+            detail="Use POST to create a model",
+        )
 
     return app
-
