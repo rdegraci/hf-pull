@@ -2,11 +2,75 @@
 
 from __future__ import annotations
 
-from typing import Any
+import threading
+from typing import Any, Callable
+
+from hf_pull.application.run_model_download import (
+    run_model_download as default_run_model_download,
+)
+from hf_pull.application.transfer_claims import TransferClaims
+from hf_pull.domain.model_repo import ModelRepo
+
+_DEFAULT_CLAIMS = TransferClaims()
 
 
-def create_model(repo_id: str, **kwargs: Any) -> Any:
+def default_transfer_claims() -> TransferClaims:
+    """Process-wide claims coordinator shared by create/update/delete."""
+    return _DEFAULT_CLAIMS
+
+
+def create_model(
+    repo_id: str,
+    *,
+    store: Any,
+    run_download: Callable[..., None] | None = None,
+    claims: TransferClaims | None = None,
+    background: bool = True,
+    **kwargs: Any,
+) -> ModelRepo:
     """Immediately persist a model library row for the Hub repo ID and start
     its download.
+
+    Persistence happens before any download claim or background work so a
+    restart can see the row and resume via update_model. ``store`` must provide
+    ``ensure_model(repo_id)`` (DownloadStore). Download work goes through
+    ``run_download`` (defaults to :func:`run_model_download`) under an exclusive
+    transfer claim.
     """
-    raise NotImplementedError
+    if store is None:
+        raise TypeError("store is required")
+
+    # Persist first — before claims or transfer work.
+    repo = store.ensure_model(repo_id)
+    coordinator = claims if claims is not None else _DEFAULT_CLAIMS
+    download_fn = (
+        run_download if run_download is not None else default_run_model_download
+    )
+
+    coordinator.try_claim_download(repo.repo_id)
+
+    if background:
+
+        def _run() -> None:
+            try:
+                download_fn(repo.repo_id, store=store, **kwargs)
+            finally:
+                coordinator.release(repo.repo_id)
+
+        try:
+            thread = threading.Thread(
+                target=_run,
+                name=f"hf-pull-download:{repo.repo_id}",
+                daemon=True,
+            )
+            thread.start()
+        except Exception:
+            coordinator.release(repo.repo_id)
+            raise
+    else:
+        try:
+            download_fn(repo.repo_id, store=store, **kwargs)
+        finally:
+            coordinator.release(repo.repo_id)
+
+    return repo

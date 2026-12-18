@@ -2,11 +2,107 @@
 
 from __future__ import annotations
 
-from typing import Any
+import threading
+from typing import Any, Callable
+
+from hf_pull.application.build_work_queue import (
+    build_work_queue as default_build_work_queue,
+)
+from hf_pull.application.create_model import default_transfer_claims
+from hf_pull.application.inventory_repo import (
+    inventory_repo as default_inventory_repo,
+)
+from hf_pull.application.reconcile_model import (
+    reconcile_model as default_reconcile_model,
+)
+from hf_pull.application.run_model_download import (
+    run_model_download as default_run_model_download,
+)
+from hf_pull.application.transfer_claims import (
+    ModelNotFoundError,
+    TransferClaims,
+)
+from hf_pull.domain.model_repo import ModelRepo
+from hf_pull.domain.work_item import WorkItem
 
 
-def update_model(repo_id: str, **kwargs: Any) -> Any:
+def update_model(
+    repo_id: str,
+    *,
+    store: Any,
+    inventory: Callable[..., list[Any]] | None = None,
+    reconcile: Callable[..., list[WorkItem]] | None = None,
+    build_queue: Callable[..., list[WorkItem]] | None = None,
+    run_download: Callable[..., None] | None = None,
+    claims: TransferClaims | None = None,
+    background: bool = True,
+    **kwargs: Any,
+) -> dict[str, Any]:
     """Refresh Hub inventory, reconcile against disk, and download only
     incomplete or missing files, including after a server or browser restart.
+
+    Requires an existing library row (from create_model). Takes a download
+    claim so a simultaneous delete cannot remove the folder mid-update, and
+    refuses to start when a delete claim is already held.
     """
-    raise NotImplementedError
+    if store is None:
+        raise TypeError("store is required")
+
+    normalized = str(repo_id).strip()
+    if not normalized:
+        raise ValueError("repo_id must be a non-empty string")
+    if not store.has_model(normalized):
+        raise ModelNotFoundError(f"No library row for {normalized!r}")
+
+    coordinator = claims if claims is not None else default_transfer_claims()
+    inventory_fn = inventory if inventory is not None else default_inventory_repo
+    reconcile_fn = reconcile if reconcile is not None else default_reconcile_model
+    queue_fn = build_queue if build_queue is not None else default_build_work_queue
+    download_fn = (
+        run_download if run_download is not None else default_run_model_download
+    )
+
+    coordinator.try_claim_download(normalized)
+
+    try:
+        hub_files = inventory_fn(normalized, **kwargs)
+        reconciled = reconcile_fn(
+            normalized, hub_files, store=store, **kwargs
+        )
+        queue = queue_fn(reconciled)
+    except Exception:
+        coordinator.release(normalized)
+        raise
+
+    def _run() -> None:
+        try:
+            download_fn(
+                normalized,
+                store=store,
+                queue=queue,
+                reconciled=reconciled,
+                **kwargs,
+            )
+        finally:
+            coordinator.release(normalized)
+
+    if background:
+        try:
+            thread = threading.Thread(
+                target=_run,
+                name=f"hf-pull-update:{normalized}",
+                daemon=True,
+            )
+            thread.start()
+        except Exception:
+            coordinator.release(normalized)
+            raise
+    else:
+        _run()
+
+    local_dir = store.model_dir(normalized)
+    return {
+        "repo": ModelRepo(repo_id=normalized, local_dir=local_dir),
+        "queue": queue,
+        "reconciled": reconciled,
+    }

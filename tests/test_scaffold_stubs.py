@@ -45,15 +45,18 @@ def test_infrastructure_stubs_raise():
             url="https://example.invalid/a.bin",
             destination=Path("/tmp/a.bin"),
         )
-    store = DownloadStore()
-    with pytest.raises(NotImplementedError):
-        store.model_dir("org/model")
-    with pytest.raises(NotImplementedError):
-        store.local_size("org/model")
-    with pytest.raises(NotImplementedError):
-        store.inspect_file("org/model", "a.bin")
-    with pytest.raises(NotImplementedError):
+    # DownloadStore is implemented (library rows + per-model folders).
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = DownloadStore(Path(tmp))
+        repo = store.ensure_model("org/model")
+        assert repo.repo_id == "org/model"
+        assert store.model_dir("org/model") == repo.local_dir
+        assert store.local_size("org/model") == 0
+        assert store.inspect_file("org/model", "a.bin")["present"] is False
         store.remove_model("org/model")
+        assert not store.has_model("org/model")
 
 
 def test_domain_types_and_policy_stubs():
@@ -115,6 +118,17 @@ def test_application_functions_are_callables_and_raise():
         == "a.bin"
     )
 
+    # create/update/delete are implemented — require store= (TypeError without).
+    assert callable(create_model.create_model)
+    assert callable(update_model.update_model)
+    assert callable(delete_model.delete_model)
+    with pytest.raises(TypeError):
+        create_model.create_model("org/model")
+    with pytest.raises(TypeError):
+        update_model.update_model("org/model")
+    with pytest.raises(TypeError):
+        delete_model.delete_model("org/model")
+
     modules = [
         inventory_repo.inventory_repo,
         select_transfer_path.select_transfer_path,
@@ -122,9 +136,6 @@ def test_application_functions_are_callables_and_raise():
         watch_for_hang.watch_for_hang,
         verify_file.verify_file,
         run_model_download.run_model_download,
-        create_model.create_model,
-        update_model.update_model,
-        delete_model.delete_model,
         list_models.list_models,
         get_model_detail.get_model_detail,
     ]
