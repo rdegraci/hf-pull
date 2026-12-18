@@ -42,6 +42,25 @@ def _resolve_watch_path(path: Any) -> Path:
     return Path(path)
 
 
+def _exit_result(
+    *,
+    path: Any,
+    size_of: Callable[[Path], int],
+    on_progress: Callable[[int], None] | None,
+    exit_code: int,
+) -> HangWatchResult:
+    """Sample progress once and return a non-hang worker-exit outcome."""
+    watch_path = _resolve_watch_path(path)
+    progress_bytes = int(size_of(watch_path))
+    if on_progress is not None:
+        on_progress(progress_bytes)
+    return HangWatchResult(
+        hung=False,
+        progress_bytes=progress_bytes,
+        exit_code=int(exit_code),
+    )
+
+
 def watch_for_hang(
     *,
     path: Any,
@@ -102,13 +121,10 @@ def watch_for_hang(
         if poll_worker is not None:
             exit_code = poll_worker()
             if exit_code is not None:
-                watch_path = _resolve_watch_path(path)
-                progress_bytes = int(size_of(watch_path))
-                if on_progress is not None:
-                    on_progress(progress_bytes)
-                return HangWatchResult(
-                    hung=False,
-                    progress_bytes=progress_bytes,
+                return _exit_result(
+                    path=path,
+                    size_of=size_of,
+                    on_progress=on_progress,
                     exit_code=int(exit_code),
                 )
 
@@ -120,6 +136,17 @@ def watch_for_hang(
 
         # Incremental observe keeps O(1) state; no retained sample history.
         if detector.observe(now, progress_bytes):
+            # Worker may have exited during resolve/sample/progress above.
+            # Recheck before terminate so a clean exit is never a hang.
+            if poll_worker is not None:
+                exit_code = poll_worker()
+                if exit_code is not None:
+                    return _exit_result(
+                        path=path,
+                        size_of=size_of,
+                        on_progress=on_progress,
+                        exit_code=int(exit_code),
+                    )
             if request_terminate is not None:
                 request_terminate()
             return HangWatchResult(
