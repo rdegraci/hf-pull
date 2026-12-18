@@ -65,6 +65,40 @@ def test_hang_detector_shrink_or_restart_is_not_growth() -> None:
     )
 
 
+def test_hang_detector_observe_is_incremental() -> None:
+    """Live path: one observation at a time; state is last size + last growth."""
+    detector = HangDetector(5.0)
+    assert detector.observe(0.0, 100) is False
+    assert detector.observe(3.0, 100) is False
+    assert detector.observe(5.0, 100) is True
+    # Retained state stays bounded scalars (no sample history).
+    assert detector._last_size == 100
+    assert detector._last_growth_t == 0.0
+
+
+def test_hang_detector_observe_growth_resets_window() -> None:
+    detector = HangDetector(5.0)
+    assert detector.observe(0.0, 100) is False
+    assert detector.observe(3.0, 150) is False
+    # Only 2s since growth at t=3 → not hung.
+    assert detector.observe(5.0, 150) is False
+    assert detector._last_growth_t == 3.0
+    assert detector.observe(8.0, 150) is True
+
+
+def test_hang_detector_observe_shrink_is_not_growth() -> None:
+    detector = HangDetector(10.0)
+    assert detector.observe(0.0, 100) is False
+    assert detector.observe(5.0, 0) is False  # shrink; window from t=0
+    assert detector.observe(10.0, 0) is True
+    detector.reset()
+    assert detector.observe(0.0, 100) is False
+    assert detector.observe(5.0, 0) is False
+    assert detector.observe(6.0, 10) is False  # real growth resets window
+    assert detector.observe(12.0, 10) is False
+    assert detector.observe(16.0, 10) is True
+
+
 def test_watch_reports_progress_and_times_out_on_stall(tmp_path: Path) -> None:
     staged = tmp_path / "file.part"
     staged.write_bytes(b"abc")
@@ -194,3 +228,57 @@ def test_watch_rejects_bad_poll_interval(tmp_path: Path) -> None:
             stall_interval_seconds=1.0,
             poll_worker=lambda: 0,
         )
+
+
+def test_watch_growing_transfer_keeps_detector_state_bounded(
+    tmp_path: Path,
+) -> None:
+    """Healthy growth must not accumulate sample history or hang early."""
+    staged = tmp_path / "file.part"
+    clock = FakeClock()
+    polls = {"n": 0}
+    observed: list[tuple[float, int]] = []
+
+    class TrackingDetector(HangDetector):
+        def observe(self, timestamp: float, on_disk_bytes: int) -> bool:
+            observed.append((float(timestamp), int(on_disk_bytes)))
+            return super().observe(timestamp, on_disk_bytes)
+
+    size = {"n": 0}
+
+    def size_of(path: Path) -> int:
+        del path
+        size["n"] += 1
+        return size["n"]
+
+    def poll_worker() -> int | None:
+        polls["n"] += 1
+        # Many growing polls, then clean exit — never hang.
+        if polls["n"] >= 50:
+            return 0
+        return None
+
+    result = watch_for_hang(
+        path=staged,
+        stall_interval_seconds=30.0,
+        poll_interval_seconds=1.0,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        poll_worker=poll_worker,
+        size_of=size_of,
+        detector=TrackingDetector,
+    )
+
+    assert result.hung is False
+    assert result.exit_code == 0
+    # One observe per sample poll before the exit poll (49), not a growing list
+    # retained inside the watcher — TrackingDetector only keeps scalars.
+    assert len(observed) == 49
+    assert isinstance(result.progress_bytes, int)
+    # Detector instance from the factory path ends with last size only.
+    # Re-check via a fresh incremental detector that growth prevented hang.
+    check = HangDetector(30.0)
+    for t, b in observed:
+        assert check.observe(t, b) is False
+    assert check._last_size == observed[-1][1]
+    assert check._last_growth_t == observed[-1][0]

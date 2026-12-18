@@ -96,7 +96,6 @@ def watch_for_hang(
         else HangDetector(stall_interval)
     )
 
-    samples: list[tuple[float, int]] = []
     progress_bytes = 0
 
     while True:
@@ -116,11 +115,11 @@ def watch_for_hang(
         watch_path = _resolve_watch_path(path)
         progress_bytes = int(size_of(watch_path))
         now = float(monotonic())
-        samples.append((now, progress_bytes))
         if on_progress is not None:
             on_progress(progress_bytes)
 
-        if detector.is_hung(samples):
+        # Incremental observe keeps O(1) state; no retained sample history.
+        if detector.observe(now, progress_bytes):
             if request_terminate is not None:
                 request_terminate()
             return HangWatchResult(
