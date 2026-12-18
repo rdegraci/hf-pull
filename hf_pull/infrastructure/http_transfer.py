@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import os
 import subprocess
 import sys
@@ -12,6 +14,18 @@ from typing import Sequence
 
 # Hub reads this at import time; the worker process must set it before import.
 ENV_DISABLE_XET = "HF_HUB_DISABLE_XET"
+
+
+def incomplete_artifact_prefix(remote_path: str) -> str:
+    """Return the Hub cache prefix for ``remote_path`` incomplete artifacts.
+
+    ``huggingface_hub`` names local-dir incompletes as
+    ``{short_hash(basename.metadata)}.{etag}.incomplete`` under the remote
+    parent directory in ``.cache/huggingface/download/``.
+    """
+    metadata_name = f"{Path(remote_path).name}.metadata"
+    digest = hashlib.sha1(metadata_name.encode()).digest()
+    return base64.urlsafe_b64encode(digest).decode()
 
 
 class HttpTransferError(RuntimeError):
@@ -60,7 +74,11 @@ def resolve_staged_artifact(
     cache_download = local_dir / ".cache" / "huggingface" / "download"
     search_dir = cache_download / remote.parent if remote.parent != Path(".") else cache_download
     if search_dir.is_dir():
-        incompletes = [p for p in search_dir.glob("*.incomplete") if p.is_file()]
+        # Match only this remote file's prefix — never a sibling leftover.
+        prefix = incomplete_artifact_prefix(remote_path)
+        incompletes = [
+            p for p in search_dir.glob(f"{prefix}.*.incomplete") if p.is_file()
+        ]
         if incompletes:
             return max(incompletes, key=lambda p: p.stat().st_mtime_ns)
 

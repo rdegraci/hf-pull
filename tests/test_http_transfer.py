@@ -19,6 +19,7 @@ from hf_pull.infrastructure.http_transfer import (
     HttpTransferError,
     HttpTransferHandle,
     download_one_file,
+    incomplete_artifact_prefix,
     local_dir_for,
     resolve_staged_artifact,
     worker_main,
@@ -40,13 +41,43 @@ def test_resolve_staged_artifact_prefers_growing_incomplete(tmp_path: Path) -> N
     dest = tmp_path / remote
     cache = tmp_path / ".cache" / "huggingface" / "download" / "weights"
     cache.mkdir(parents=True)
-    incomplete = cache / "hash.etag.incomplete"
+    prefix = incomplete_artifact_prefix(remote)
+    incomplete = cache / f"{prefix}.etag.incomplete"
     incomplete.write_bytes(b"partial")
     assert (
         resolve_staged_artifact(
             local_dir=tmp_path, remote_path=remote, destination=dest
         )
         == incomplete
+    )
+
+
+def test_resolve_staged_artifact_ignores_newer_unrelated_incomplete(
+    tmp_path: Path,
+) -> None:
+    """A newer sibling leftover must not be attributed to this transfer."""
+    remote = "weights/a.bin"
+    dest = tmp_path / remote
+    cache = tmp_path / ".cache" / "huggingface" / "download" / "weights"
+    cache.mkdir(parents=True)
+
+    ours = cache / f"{incomplete_artifact_prefix(remote)}.etag.incomplete"
+    ours.write_bytes(b"ours")
+    older_mtime = time.time() - 60
+    os.utime(ours, (older_mtime, older_mtime))
+
+    other_remote = "weights/b.bin"
+    unrelated = cache / f"{incomplete_artifact_prefix(other_remote)}.etag.incomplete"
+    unrelated.write_bytes(b"sibling-leftover")
+    newer_mtime = time.time()
+    os.utime(unrelated, (newer_mtime, newer_mtime))
+
+    assert unrelated.stat().st_mtime_ns > ours.stat().st_mtime_ns
+    assert (
+        resolve_staged_artifact(
+            local_dir=tmp_path, remote_path=remote, destination=dest
+        )
+        == ours
     )
 
 
@@ -217,9 +248,11 @@ def test_transfer_raises_on_nonzero_worker_exit(
 def test_handle_exposes_progress_artifact_and_termination(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    dest = tmp_path / "big.bin"
+    remote = "big.bin"
+    dest = tmp_path / remote
     cache = tmp_path / ".cache" / "huggingface" / "download"
-    incomplete = cache / "hash.etag.incomplete"
+    prefix = incomplete_artifact_prefix(remote)
+    incomplete = cache / f"{prefix}.etag.incomplete"
 
     script = f"""
 import time
@@ -239,7 +272,7 @@ time.sleep(30)
 
     handle = HttpTransfer().start(
         repo_id="org/model",
-        remote_path="big.bin",
+        remote_path=remote,
         destination=dest,
     )
     try:
