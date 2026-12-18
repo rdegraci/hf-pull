@@ -1,29 +1,28 @@
 {% extends "base.html" %}
 {% block title %}hf-pull — Models{% endblock %}
 {% block body %}
-  {# ModelListPage: table + Create form; Size column shows live GB / downloading. #}
+  {# ModelListPage: Create opens modal; Size column shows live GB / downloading. #}
   <main
     class="container py-4"
     data-hf-status-root
     data-hf-status-url="/api/status"
   >
-    <h1 class="h3">Model library</h1>
-    <p class="text-secondary">Create and monitor Hub model downloads.</p>
-    <form id="create-model-form" method="post" action="/models" class="mb-4">
-      <label for="repo_id" class="form-label">Hub repo ID</label>
-      <div class="input-group">
-        <input
-          type="text"
-          class="form-control"
-          id="repo_id"
-          name="repo_id"
-          required
-          autocomplete="off"
-          placeholder="org/model"
-        >
-        <button type="submit" class="btn btn-primary">Create</button>
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+      <div>
+        <h1 class="h3 mb-1">Model library</h1>
+        <p class="text-secondary mb-0">Create and monitor Hub model downloads.</p>
       </div>
-    </form>
+      <button
+        type="button"
+        class="btn btn-primary"
+        id="create-model-button"
+        data-bs-toggle="modal"
+        data-bs-target="#create-model-modal"
+      >
+        Create
+      </button>
+    </div>
+
     <table class="table" id="model-list">
       <thead>
         <tr>
@@ -49,10 +48,52 @@
         </tr>
         {% else %}
         <tr id="model-list-empty">
-          <td colspan="3" class="text-secondary">No models yet. Create one above.</td>
+          <td colspan="3" class="text-secondary">No models yet. Use Create to add one.</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </main>
+
+  <div
+    class="modal fade"
+    id="create-model-modal"
+    tabindex="-1"
+    aria-labelledby="create-model-modal-title"
+    aria-hidden="true"
+  >
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <form id="create-model-form" method="post" action="/models">
+          <div class="modal-header">
+            <h2 class="modal-title fs-5" id="create-model-modal-title">Create model</h2>
+            <button
+              type="button"
+              class="btn-close"
+              data-bs-dismiss="modal"
+              aria-label="Close"
+            ></button>
+          </div>
+          <div class="modal-body">
+            <label for="repo_id" class="form-label">Hub repo ID</label>
+            <input
+              type="text"
+              class="form-control"
+              id="repo_id"
+              name="repo_id"
+              required
+              autocomplete="off"
+              placeholder="org/model"
+              data-hf-create-focus
+            >
+            <div class="form-text">Example: <code>deepseek-ai/DeepSeek-V4.1-Flash-1017</code></div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-primary">Create</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
 {% endblock %}

@@ -193,13 +193,35 @@ function startStatusPollerFromDom(doc) {
   return statusPoller({ url: statusUrl, root: documentRef }).start();
 }
 
+function wireCreateModelModal(doc) {
+  var documentRef = doc || (typeof document !== "undefined" ? document : null);
+  if (!documentRef || typeof documentRef.getElementById !== "function") {
+    return;
+  }
+  var modal = documentRef.getElementById("create-model-modal");
+  if (!modal || typeof modal.addEventListener !== "function") {
+    return;
+  }
+  modal.addEventListener("shown.bs.modal", function () {
+    var input = modal.querySelector("[data-hf-create-focus]");
+    if (input && typeof input.focus === "function") {
+      input.focus();
+      if (typeof input.select === "function") {
+        input.select();
+      }
+    }
+  });
+}
+
 if (typeof document !== "undefined" && document.addEventListener) {
   document.addEventListener("DOMContentLoaded", function () {
     startStatusPollerFromDom(document);
+    wireCreateModelModal(document);
   });
 }
 
 if (typeof window !== "undefined") {
   window.statusPoller = statusPoller;
   window.startStatusPollerFromDom = startStatusPollerFromDom;
+  window.wireCreateModelModal = wireCreateModelModal;
 }

@@ -337,6 +337,9 @@ def test_jinja_model_list_escapes_repo_names_and_exposes_status_targets(
         request=_FakeRequest("/"),
     )
 
+    assert 'id="create-model-button"' in html
+    assert 'data-bs-target="#create-model-modal"' in html
+    assert 'id="create-model-modal"' in html
     assert 'id="create-model-form"' in html
     assert 'name="repo_id"' in html
     assert 'data-bs-theme="dark"' in html
@@ -348,6 +351,7 @@ def test_jinja_model_list_escapes_repo_names_and_exposes_status_targets(
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
     assert 'data-repo-id="' in html
+    assert "Create" in html
 
 
 def test_jinja_model_detail_escapes_paths_and_shows_file_columns(
@@ -430,6 +434,8 @@ def test_server_renders_list_and_detail_from_temp_store(
         listing = client.get("/")
         assert listing.status_code == 200
         assert "Create" in listing.text
+        assert 'id="create-model-button"' in listing.text
+        assert 'id="create-model-modal"' in listing.text
         assert "org/page" in listing.text
         assert "2.000 GB" in listing.text
         assert " downloading" not in listing.text

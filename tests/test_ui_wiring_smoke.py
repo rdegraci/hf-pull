@@ -71,6 +71,8 @@ def test_pages_and_vendor_assets_load(store: DownloadStore, claims: TransferClai
         home = client.get("/")
         assert home.status_code == 200
         assert "Model library" in home.text
+        assert 'id="create-model-button"' in home.text
+        assert 'id="create-model-modal"' in home.text
         assert "/vendor/bootstrap/css/bootstrap.min.css" in home.text
         assert "/static/app.js" in home.text
 
