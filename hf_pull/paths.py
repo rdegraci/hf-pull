@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 import os
-import shutil
 import sys
 from dataclasses import dataclass
 from importlib.resources import as_file, files
@@ -57,6 +56,27 @@ def get_app_dir() -> Path:
     return base
 
 
+def _publish_bytes_if_missing(data: bytes, destination: Path) -> None:
+    """Write data only when destination is absent; never replace an existing file.
+
+    Uses O_CREAT|O_EXCL so a file created after an earlier existence check wins.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(destination, flags)
+    except FileExistsError:
+        return
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+    except Exception:
+        try:
+            destination.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def _copy_if_missing(example_name: str, destination: Path) -> None:
     """Copy packaged example into place only when the destination does not exist."""
     if destination.exists():
@@ -66,14 +86,14 @@ def _copy_if_missing(example_name: str, destination: Path) -> None:
         ref = files("hf_pull").joinpath(example_name)
         with as_file(ref) as path:
             if path.is_file():
-                shutil.copyfile(path, destination)
+                _publish_bytes_if_missing(path.read_bytes(), destination)
                 return
     except (FileNotFoundError, ModuleNotFoundError, TypeError, AttributeError):
         pass
 
     candidate = Path(__file__).resolve().parent / example_name
     if candidate.is_file():
-        shutil.copyfile(candidate, destination)
+        _publish_bytes_if_missing(candidate.read_bytes(), destination)
         return
 
     raise FileNotFoundError(
