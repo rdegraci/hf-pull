@@ -99,6 +99,22 @@ hf-pull daemon status
 
 The CLI prints `Log file: …` when a normal run **starts** and when it **exits**. Use that path for debugging.
 
+While `daemon run` is in the foreground, Create / Update / Delete and each
+file transfer also print INFO lines to stderr (and DEBUG to the session log),
+including:
+
+- create/update claimed, thread started, thread finished / failed
+- inventory start/complete (file count + bytes)
+- reconcile counts (complete / incomplete / missing)
+- download queue ready, each file begin/complete/fail, run inactive
+
+If a background download dies, look for `download thread failed` or
+`download queue resolution failed` in the session log / terminal.
+
+Operator UI: open [http://127.0.0.1:3066/logs](http://127.0.0.1:3066/logs)
+(or the **Logs** nav item) to pick a `session-*.log` / `daemon.log` and
+refresh the last N lines (default 200, max 2000).
+
 ## CLI
 
 ```bash

@@ -384,42 +384,95 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
     sleep_fn: Callable[[float], None] = kwargs.pop("sleep", time.sleep)
     publish = kwargs.pop("publish", None) or publish_verified_file
 
-    # Drop non-transfer secrets so nested callables never see them via **kwargs.
+    # Drop non-transfer secrets / orchestration-only kwargs so nested
+    # callables (transfer_one_file, select_transfer_path) never see them.
     kwargs.pop("hf_token", None)
     kwargs.pop("token", None)
+    kwargs.pop("reconciled", None)
 
+    _logger.info(
+        "download run starting repo=%s max_retries=%s hash_verify=%s "
+        "prebuilt_queue=%s",
+        normalized,
+        max_retries,
+        hash_verify,
+        queue is not None,
+    )
     _claim_run(normalized)
     try:
-        work = _resolve_queue(
-            normalized,
-            store=store,
-            queue=queue,
-            build_queue=build_queue,
-            inventory=inventory,
-            reconcile=reconcile,
-            kwargs=kwargs,
-        )
-        model_dir = Path(store.model_dir(normalized))
-
-        for item in work:
-            _process_work_item(
-                repo_id=normalized,
-                item=item,
-                model_dir=model_dir,
+        try:
+            work = _resolve_queue(
+                normalized,
                 store=store,
-                max_retries=max_retries,
-                backoff_seconds=backoff_seconds,
-                hash_verify=hash_verify,
-                select_path=select_path,
-                transfer=transfer,
-                verify=verify,
-                sleep_fn=sleep_fn,
-                publish=publish,
+                queue=queue,
+                build_queue=build_queue,
+                inventory=inventory,
+                reconcile=reconcile,
                 kwargs=kwargs,
             )
+        except Exception:
+            _logger.exception(
+                "download queue resolution failed repo=%s",
+                normalized,
+            )
+            raise
+
+        total_bytes = sum(int(item.file.expected_size) for item in work)
+        _logger.info(
+            "download queue ready repo=%s files=%s bytes=%s largest=%s",
+            normalized,
+            len(work),
+            total_bytes,
+            work[0].file.path if work else None,
+        )
+        if not work:
+            _logger.info(
+                "download queue empty repo=%s — nothing to fetch",
+                normalized,
+            )
+
+        model_dir = Path(store.model_dir(normalized))
+        for index, item in enumerate(work, start=1):
+            _logger.info(
+                "download file begin repo=%s index=%s/%s file=%s "
+                "status=%s expected_size=%s",
+                normalized,
+                index,
+                len(work),
+                item.file.path,
+                getattr(item.status, "value", item.status),
+                item.file.expected_size,
+            )
+            try:
+                _process_work_item(
+                    repo_id=normalized,
+                    item=item,
+                    model_dir=model_dir,
+                    store=store,
+                    max_retries=max_retries,
+                    backoff_seconds=backoff_seconds,
+                    hash_verify=hash_verify,
+                    select_path=select_path,
+                    transfer=transfer,
+                    verify=verify,
+                    sleep_fn=sleep_fn,
+                    publish=publish,
+                    kwargs=kwargs,
+                )
+            except Exception:
+                _logger.exception(
+                    "download stopped repo=%s on file=%s index=%s/%s",
+                    normalized,
+                    item.file.path,
+                    index,
+                    len(work),
+                )
+                raise
+        _logger.info("download run finished ok repo=%s files=%s", normalized, len(work))
     finally:
         # Live activity must be cleared before callers observe the final state.
         _release_run(normalized)
+        _logger.info("download run inactive repo=%s", normalized)
 
     return get_download_state(normalized, store=store) or ModelDownloadState(
         repo_id=normalized, active=False

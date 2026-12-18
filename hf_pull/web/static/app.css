@@ -16,6 +16,14 @@ body {
   max-width: 40rem;
 }
 
+.logs-content {
+  max-height: 70vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background-color: var(--bs-tertiary-bg);
+}
+
 #model-list [data-hf-size],
 #file-list [data-hf-progress],
 [data-hf-size] {

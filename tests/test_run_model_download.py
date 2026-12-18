@@ -132,6 +132,59 @@ def test_call_ordering_largest_first_select_transfer_verify_publish(
         assert record.transfer_path in {"http", "large_file"}
 
 
+def test_reconciled_kwarg_is_dropped_before_transfer(tmp_path: Path) -> None:
+    """update_model used to pass reconciled= into run_model_download; that
+    leaked into transfer_one_file and raised TypeError after retries."""
+    store = DownloadStore(tmp_path / "downloads")
+    store.ensure_model("org/reconciled")
+    model_dir = store.model_dir("org/reconciled")
+    seen_kwargs: list[dict[str, Any]] = []
+
+    def select_path(expected_size: int, **kwargs: Any) -> str:
+        del expected_size, kwargs
+        return "http"
+
+    def transfer(
+        *,
+        repo_id: str,
+        relative_path: str,
+        transfer_path: str,
+        destination: Path,
+        expected_size: int,
+        **kwargs: Any,
+    ) -> None:
+        del repo_id, relative_path, transfer_path
+        seen_kwargs.append(dict(kwargs))
+        if "reconciled" in kwargs:
+            raise TypeError("unexpected keyword arguments: reconciled")
+        Path(destination).parent.mkdir(parents=True, exist_ok=True)
+        Path(destination).write_bytes(b"x" * expected_size)
+
+    def verify(*, path: Path, expected_size: int, **kwargs: Any) -> bool:
+        del kwargs
+        return Path(path).is_file() and Path(path).stat().st_size == expected_size
+
+    queue = [_item("a.bin", 8)]
+    reconciled = [_item("a.bin", 8), _item("b.bin", 4)]
+
+    state = run_model_download(
+        "org/reconciled",
+        store=store,
+        queue=queue,
+        reconciled=reconciled,
+        max_retries=0,
+        select_path=select_path,
+        transfer=transfer,
+        verify=verify,
+        sleep=lambda _s: None,
+    )
+
+    assert state.files["a.bin"].outcome == "complete"
+    assert (model_dir / "a.bin").is_file()
+    assert seen_kwargs
+    assert all("reconciled" not in kw for kw in seen_kwargs)
+
+
 def test_duplicate_run_rejection(tmp_path: Path) -> None:
     store = DownloadStore(tmp_path / "downloads")
     store.ensure_model("org/busy")

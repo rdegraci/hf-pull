@@ -84,11 +84,15 @@ def setup_session_logging(
     if console:
         console_handler = logging.StreamHandler(sys.stderr)
         console_handler.setLevel(logging.INFO)
-        console_handler.setFormatter(logging.Formatter("%(message)s"))
+        console_handler.setFormatter(
+            logging.Formatter("%(levelname)s [%(name)s] %(message)s")
+        )
         logger.addHandler(console_handler)
 
-    _SESSION_LOG_PATH = log_path
+    # Child loggers (hf_pull.application.*, hf_pull.infrastructure.*) propagate
+    # here by default; keep them at DEBUG so the file handler sees everything.
     logger.debug("Session logging started: %s", log_path)
+    _SESSION_LOG_PATH = log_path
     return log_path
 
 

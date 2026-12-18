@@ -182,8 +182,11 @@ def test_update_fresh_service_instance_fetches_only_gaps(tmp_path: Path) -> None
         del repo_id, kwargs
         return list(inventory)
 
+    download_kwargs: list[dict[str, Any]] = []
+
     def run_download(repo_id: str, **kwargs: Any) -> None:
         del repo_id
+        download_kwargs.append(dict(kwargs))
         queue = kwargs.get("queue") or []
         seen_queues.append([item.file.path for item in queue])
 
@@ -200,6 +203,7 @@ def test_update_fresh_service_instance_fetches_only_gaps(tmp_path: Path) -> None
     assert [item.file.path for item in result["queue"]] == ["gap.bin"]
     assert seen_queues == [["gap.bin"]]
     assert all(item.status is not FileStatus.COMPLETE for item in result["queue"])
+    assert download_kwargs and "reconciled" not in download_kwargs[0]
 
 
 def test_delete_unconfirmed_leaves_model(tmp_path: Path) -> None:

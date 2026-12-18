@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}hf-pull — Logs{% endblock %}
+{% block body %}
+  {# LogsPage: select and tail app-dir session / daemon logs (momentum-style). #}
+  <main class="container py-4">
+    <h1 class="h3">Logs</h1>
+
+    {% if error %}
+    <div class="alert alert-danger" role="alert" id="logs-error">{{ error }}</div>
+    {% endif %}
+
+    <p class="text-secondary" id="logs-help">
+      Recent lines from hf-pull app-dir logs
+      (<code>session-*.log</code>, <code>daemon.log</code>).
+      Expect create/update lifecycle, inventory/reconcile counts, and per-file
+      transfer begin/complete/fail here.
+      Treat these files as local operator output; do not paste secrets into chats.
+    </p>
+    <p class="text-secondary small mb-3">
+      App dir: <code>{{ app_dir }}</code>
+    </p>
+
+    <form
+      method="get"
+      action="/logs"
+      class="row g-2 align-items-end mb-3"
+      id="logs-select-form"
+      role="search"
+      aria-label="Log file selection"
+    >
+      <div class="col-md-6">
+        <label class="form-label" for="logs-file">Log file</label>
+        <select class="form-select" id="logs-file" name="file">
+          {% if not log_files %}
+          <option value="">No log files yet</option>
+          {% endif %}
+          {% for item in log_files %}
+          <option value="{{ item.name }}"{% if item.name == selected_name %} selected{% endif %}>
+            {{ item.name }} · {{ item.size_bytes }} bytes · {{ item.modified_at }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-auto">
+        <label class="form-label" for="logs-lines">Lines</label>
+        <input
+          class="form-control"
+          type="number"
+          id="logs-lines"
+          name="lines"
+          min="1"
+          max="2000"
+          value="{{ lines_limit }}"
+        >
+      </div>
+      <div class="col-auto">
+        <button type="submit" class="btn btn-outline-secondary" id="logs-refresh">Refresh</button>
+      </div>
+    </form>
+
+    {% if log_files and selected_name %}
+    <div class="d-flex flex-wrap gap-2 align-items-baseline mb-2" id="logs-meta">
+      <span class="badge text-bg-secondary" id="logs-selected-name">{{ selected_name }}</span>
+      <span class="text-secondary small" id="logs-line-count">
+        Showing {{ line_count }} line{% if line_count != 1 %}s{% endif %}{% if truncated %} (truncated to last {{ lines_limit }}){% endif %}
+      </span>
+    </div>
+    {% if log_exists and log_lines %}
+    <pre
+      class="border rounded p-3 small mb-0 logs-content"
+      id="logs-content"
+      tabindex="0"
+      aria-label="Log file contents"
+    >{{ log_lines | join('\n') }}</pre>
+    {% elif log_exists %}
+    <div id="logs-empty-file" class="py-3">
+      <p class="text-secondary mb-0">This log file is empty.</p>
+    </div>
+    {% else %}
+    <div id="logs-missing" class="py-3">
+      <p class="text-secondary mb-0">Selected log file was not found.</p>
+    </div>
+    {% endif %}
+    {% else %}
+    <div id="logs-empty" class="py-3">
+      <p class="text-secondary mb-0">
+        No log files yet — start <code>hf-pull daemon run</code> to create a
+        session log under the app-dir <code>logs/</code> folder.
+      </p>
+    </div>
+    {% endif %}
+  </main>
+{% endblock %}

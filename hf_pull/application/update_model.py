@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any, Callable
 
@@ -24,6 +25,8 @@ from hf_pull.application.transfer_claims import (
 )
 from hf_pull.domain.model_repo import ModelRepo
 from hf_pull.domain.work_item import WorkItem
+
+_log = logging.getLogger("hf_pull.application.update_model")
 
 
 def update_model(
@@ -64,6 +67,7 @@ def update_model(
     # Claim first, then membership under the claim. Checking membership before
     # the claim races with delete: delete can remove the model and release
     # between those steps, leaving update to inventory a stale row.
+    _log.info("update claimed download repo=%s background=%s", normalized, background)
     coordinator.try_claim_download(normalized)
 
     try:
@@ -74,21 +78,39 @@ def update_model(
             normalized, hub_files, store=store, **kwargs
         )
         queue = queue_fn(reconciled)
+        _log.info(
+            "update inventory ready repo=%s hub_files=%s queue=%s "
+            "queue_bytes=%s",
+            normalized,
+            len(hub_files),
+            len(queue),
+            sum(int(item.file.expected_size) for item in queue),
+        )
     except Exception:
         coordinator.release(normalized)
+        _log.exception("update failed before download repo=%s", normalized)
         raise
 
     def _run() -> None:
         try:
+            _log.info(
+                "update download thread starting repo=%s queue=%s",
+                normalized,
+                len(queue),
+            )
             download_fn(
                 normalized,
                 store=store,
                 queue=queue,
-                reconciled=reconciled,
                 **kwargs,
             )
+            _log.info("update download thread finished ok repo=%s", normalized)
+        except Exception:
+            _log.exception("update download thread failed repo=%s", normalized)
+            raise
         finally:
             coordinator.release(normalized)
+            _log.info("update released download claim repo=%s", normalized)
 
     if background:
         try:
@@ -98,8 +120,17 @@ def update_model(
                 daemon=True,
             )
             thread.start()
+            _log.info(
+                "update scheduled background download thread=%s repo=%s",
+                thread.name,
+                normalized,
+            )
         except Exception:
             coordinator.release(normalized)
+            _log.exception(
+                "update failed to start background thread repo=%s",
+                normalized,
+            )
             raise
     else:
         _run()

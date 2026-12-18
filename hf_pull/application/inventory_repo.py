@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
 from hf_pull.domain.repo_file import RepoFile
 from hf_pull.infrastructure.hub_client import HubClient
+
+_log = logging.getLogger("hf_pull.application.inventory_repo")
 
 
 def _token_from_kwargs(
@@ -46,14 +49,26 @@ def inventory_repo(
     if not normalized:
         raise ValueError("repo_id must be a non-empty string")
 
+    resolved_token = _token_from_kwargs(token, app_dir)
+    _log.info(
+        "inventory starting repo=%s revision=%s token_set=%s",
+        normalized,
+        revision,
+        bool(resolved_token),
+    )
     hub = client
     if hub is None:
         hub = HubClient(
-            token=_token_from_kwargs(token, app_dir),
+            token=resolved_token,
             revision=revision,
         )
 
-    raw = hub.list_files(normalized, revision=revision)
+    try:
+        raw = hub.list_files(normalized, revision=revision)
+    except Exception:
+        _log.exception("inventory failed repo=%s revision=%s", normalized, revision)
+        raise
+
     results: list[RepoFile] = []
     for entry in raw:
         results.append(
@@ -65,4 +80,11 @@ def inventory_repo(
                 revision=entry.get("revision"),
             )
         )
+    total_bytes = sum(int(item.expected_size) for item in results)
+    _log.info(
+        "inventory complete repo=%s files=%s bytes=%s",
+        normalized,
+        len(results),
+        total_bytes,
+    )
     return results

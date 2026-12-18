@@ -25,6 +25,7 @@ from hf_pull.application.get_model_detail import (
     get_model_detail as app_get_model_detail,
 )
 from hf_pull.application.get_settings import get_settings as app_get_settings
+from hf_pull.application import list_session_logs as list_session_logs_mod
 from hf_pull.application.list_models import list_models as app_list_models
 from hf_pull.application.transfer_claims import (
     DeleteNotConfirmedError,
@@ -38,7 +39,7 @@ from hf_pull.application.update_settings import (
     update_settings as app_update_settings,
 )
 from hf_pull.infrastructure.download_store import DownloadStore
-from hf_pull.paths import load_operator_config
+from hf_pull.paths import ensure_app_dir, load_operator_config
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 
@@ -335,6 +336,52 @@ def create_app(
         return RedirectResponse(
             url="/settings?saved=1",
             status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @app.get("/logs", response_class=HTMLResponse)
+    async def logs_page(
+        request: Request,
+        file: str | None = None,
+        lines: int | None = None,
+    ) -> HTMLResponse:
+        app_dir = ensure_app_dir()
+        log_files = list_session_logs_mod.list_log_files(app_dir=app_dir)
+        selected = (file or "").strip()
+        if not selected:
+            selected = (
+                list_session_logs_mod.default_log_name(app_dir=app_dir) or ""
+            )
+        if selected:
+            tail = list_session_logs_mod.read_log_tail(
+                selected,
+                app_dir=app_dir,
+                lines=lines,
+            )
+        else:
+            tail = list_session_logs_mod.LogTail(
+                name="",
+                lines=[],
+                line_count=0,
+                exists=False,
+            )
+        if lines is None or lines < 1:
+            lines_limit = list_session_logs_mod.DEFAULT_TAIL_LINES
+        else:
+            lines_limit = min(int(lines), list_session_logs_mod.MAX_TAIL_LINES)
+        return templates.TemplateResponse(
+            request,
+            "logs.html",
+            {
+                "app_dir": str(app_dir),
+                "log_files": log_files,
+                "selected_name": selected or tail.name,
+                "log_lines": tail.lines,
+                "line_count": tail.line_count,
+                "lines_limit": lines_limit,
+                "truncated": tail.truncated,
+                "log_exists": tail.exists,
+                "error": None,
+            },
         )
 
     @app.get("/api/status")

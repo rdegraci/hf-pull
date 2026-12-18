@@ -57,8 +57,8 @@ Goals
 ## Modules / stubs
 - Infrastructure: `HubClient` (list files/sizes, resolve URLs, auth header), `HttpTransfer` (Xet-disabled Hub download), `LargeFileTransfer` (aria2c / range curl / stabilized Xet), `DownloadStore` (root + per-model folders, incomplete detection), `LaunchAgent` (existing daemon helpers), `SessionLog` (existing logging_setup)
 - Domain: `ModelRepo` (repo id + local folder), `RepoFile` (path, expected size, digest), `FileStatus` (complete / incomplete / missing), `WorkItem`, `PathPolicy` (threshold → HTTP vs large-file), `HangDetector` (size-growth window), `Verification` (size / optional hash)
-- Application: `inventory_repo`, `reconcile_model`, `build_work_queue`, `select_transfer_path`, `transfer_one_file`, `watch_for_hang`, `verify_file`, `run_model_download`, `create_model`, `update_model`, `delete_model`, `list_models`, `get_model_detail`, `get_settings`, `update_settings`
-- User Interface: `ModelListPage` (table + Create form), `ModelDetailPage` (per-file path/progress/retries), `SettingsPage` (operator knobs), `DaemonCli` (thin argparse → daemon module), `StatusPoller` (first-party JS polling backend status)
+- Application: `inventory_repo`, `reconcile_model`, `build_work_queue`, `select_transfer_path`, `transfer_one_file`, `watch_for_hang`, `verify_file`, `run_model_download`, `create_model`, `update_model`, `delete_model`, `list_models`, `get_model_detail`, `get_settings`, `update_settings`, `list_session_logs`
+- User Interface: `ModelListPage` (table + Create form), `ModelDetailPage` (per-file path/progress/retries), `LogsPage` (session/daemon log tail), `SettingsPage` (operator knobs), `DaemonCli` (thin argparse → daemon module), `StatusPoller` (first-party JS polling backend status)
 
 ## Constraints
 - Application stubs are modules of functions (no one-method use-case classes)
@@ -119,6 +119,8 @@ Application → Domain → Infrastructure.
 | ModelListPage | `hf_pull/web/templates/model_list.html` |
 | ModelDetailPage | `hf_pull/web/templates/model_detail.html` |
 | SettingsPage | `hf_pull/web/templates/settings.html` |
+| LogsPage | `hf_pull/web/templates/logs.html` |
+| list_session_logs | `hf_pull/application/list_session_logs.py` |
 | get_settings / update_settings | `hf_pull/application/get_settings.py`, `update_settings.py` |
 | DaemonCli | `hf_pull/cli.py` |
 | StatusPoller | `hf_pull/web/static/app.js` |

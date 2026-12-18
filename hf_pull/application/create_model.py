@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any, Callable
 
@@ -22,6 +23,7 @@ from hf_pull.domain.model_repo import ModelRepo
 from hf_pull.domain.work_item import WorkItem
 
 _DEFAULT_CLAIMS = TransferClaims()
+_log = logging.getLogger("hf_pull.application.create_model")
 
 
 def default_transfer_claims() -> TransferClaims:
@@ -70,16 +72,24 @@ def create_model(
 
     # Claim first — before ensure_model — so a concurrent delete claim rejects
     # Create before any folder or library row is written.
+    _log.info("create claimed download repo=%s background=%s", normalized, background)
     coordinator.try_claim_download(normalized)
 
     try:
         repo = store.ensure_model(normalized)
+        _log.info(
+            "create persisted library row repo=%s local_dir=%s",
+            repo.repo_id,
+            repo.local_dir,
+        )
     except Exception:
         coordinator.release(normalized)
+        _log.exception("create failed while persisting repo=%s", normalized)
         raise
 
     def _run() -> None:
         try:
+            _log.info("create download thread starting repo=%s", repo.repo_id)
             download_fn(
                 repo.repo_id,
                 store=store,
@@ -88,8 +98,13 @@ def create_model(
                 build_queue=queue_fn,
                 **kwargs,
             )
+            _log.info("create download thread finished ok repo=%s", repo.repo_id)
+        except Exception:
+            _log.exception("create download thread failed repo=%s", repo.repo_id)
+            raise
         finally:
             coordinator.release(repo.repo_id)
+            _log.info("create released download claim repo=%s", repo.repo_id)
 
     if background:
         try:
@@ -99,8 +114,17 @@ def create_model(
                 daemon=True,
             )
             thread.start()
+            _log.info(
+                "create scheduled background download thread=%s repo=%s",
+                thread.name,
+                repo.repo_id,
+            )
         except Exception:
             coordinator.release(repo.repo_id)
+            _log.exception(
+                "create failed to start background thread repo=%s",
+                repo.repo_id,
+            )
             raise
     else:
         _run()

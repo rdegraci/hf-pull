@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -9,6 +10,8 @@ from hf_pull.application.verify_file import verify_file as default_verify_file
 from hf_pull.domain.file_status import FileStatus
 from hf_pull.domain.repo_file import RepoFile
 from hf_pull.domain.work_item import WorkItem
+
+_log = logging.getLogger("hf_pull.application.reconcile_model")
 
 
 def _as_repo_file(entry: Any) -> RepoFile:
@@ -96,4 +99,22 @@ def reconcile_model(
             WorkItem(file=repo_file, status=status, local_size=local_size)
         )
 
+    counts = {
+        "complete": 0,
+        "incomplete": 0,
+        "missing": 0,
+    }
+    for item in results:
+        key = getattr(item.status, "value", str(item.status))
+        if key in counts:
+            counts[key] += 1
+    _log.info(
+        "reconcile complete repo=%s files=%s complete=%s incomplete=%s "
+        "missing=%s",
+        repo_id,
+        len(results),
+        counts["complete"],
+        counts["incomplete"],
+        counts["missing"],
+    )
     return results

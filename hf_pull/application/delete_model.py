@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from hf_pull.application.create_model import default_transfer_claims
@@ -10,6 +11,8 @@ from hf_pull.application.transfer_claims import (
     ModelNotFoundError,
     TransferClaims,
 )
+
+_log = logging.getLogger("hf_pull.application.delete_model")
 
 
 def delete_model(
@@ -43,8 +46,14 @@ def delete_model(
         raise ModelNotFoundError(f"No library row for {normalized!r}")
 
     coordinator = claims if claims is not None else default_transfer_claims()
+    _log.info("delete claimed repo=%s", normalized)
     coordinator.try_claim_delete(normalized)
     try:
         store.remove_model(normalized)
+        _log.info("delete removed library row and folder repo=%s", normalized)
+    except Exception:
+        _log.exception("delete failed repo=%s", normalized)
+        raise
     finally:
         coordinator.release(normalized)
+        _log.info("delete released claim repo=%s", normalized)
