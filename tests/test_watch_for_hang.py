@@ -195,6 +195,55 @@ def test_watch_worker_exit_is_not_hang(tmp_path: Path) -> None:
     assert polls["n"] >= 1
 
 
+def test_watch_worker_exit_during_progress_at_deadline_is_not_hang(
+    tmp_path: Path,
+) -> None:
+    """Worker exit during on_progress on the stall deadline is not a hang.
+
+    The watcher samples and reports progress before the stall decision. If the
+    worker finishes in that window, recheck must preserve the exit code and
+    must not request termination.
+    """
+    staged = tmp_path / "file.part"
+    staged.write_bytes(b"abc")
+    clock = FakeClock()
+    worker_exit: dict[str, int | None] = {"code": None}
+    terminate_calls = {"n": 0}
+    progress: list[int] = []
+
+    def poll_worker() -> int | None:
+        return worker_exit["code"]
+
+    def on_progress(n: int) -> None:
+        progress.append(n)
+        # At the stall deadline (t=3), finish successfully before the hang
+        # branch runs — previously this still requested terminate.
+        if clock.t >= 3.0:
+            worker_exit["code"] = 0
+
+    def request_terminate() -> None:
+        terminate_calls["n"] += 1
+
+    result = watch_for_hang(
+        path=staged,
+        on_progress=on_progress,
+        request_terminate=request_terminate,
+        stall_interval_seconds=3.0,
+        poll_interval_seconds=1.0,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        poll_worker=poll_worker,
+    )
+
+    assert result.hung is False
+    assert result.exit_code == 0
+    assert result.progress_bytes == 3
+    assert terminate_calls["n"] == 0
+    assert progress
+    assert progress[-1] == 3
+    assert clock.t >= 3.0
+
+
 def test_watch_shrink_does_not_count_as_growth(tmp_path: Path) -> None:
     staged = tmp_path / "file.part"
     clock = FakeClock()
