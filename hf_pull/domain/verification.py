@@ -33,12 +33,16 @@ def _stream_hexdigest(path: Path, algorithm: str) -> str | None:
     # digest_size == 0 marks SHAKE / other XOFs; no-arg hexdigest would raise.
     if hasher.digest_size == 0:
         return None
-    with path.open("rb") as handle:
-        while True:
-            chunk = handle.read(_DIGEST_CHUNK_BYTES)
-            if not chunk:
-                break
-            hasher.update(chunk)
+    # Match size-check behavior: I/O failures reject the file, not raise.
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(_DIGEST_CHUNK_BYTES)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+    except OSError:
+        return None
     return hasher.hexdigest().lower()
 
 
