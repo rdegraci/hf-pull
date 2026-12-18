@@ -78,7 +78,7 @@ def _file_rows_from_reconciled(
     select_path: Callable[..., str],
     kwargs: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    state = get_download_state(repo_id)
+    state = get_download_state(repo_id, store=store)
     records = {} if state is None else state.files
     files: list[dict[str, Any]] = []
     for item in reconciled:
@@ -162,7 +162,7 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
 
     size_bytes = int(store.local_size(normalized))
     active = _model_is_active(normalized, claims=claims)
-    state = get_download_state(normalized)
+    state = get_download_state(normalized, store=store)
     return {
         "repo_id": normalized,
         "size_bytes": size_bytes,
