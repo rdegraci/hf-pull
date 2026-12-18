@@ -1,6 +1,11 @@
-"""Daemon lifecycle helpers (LaunchAgent install/uninstall + start/stop/status).
+"""LaunchAgent: macOS com.hf-pull.daemon lifecycle helpers.
 
-LaunchAgent ProgramArguments: hf-pull daemon run
+Extend these helpers for install/uninstall/start/stop/restart/status/run.
+Prefer the installed hf-pull executable, falling back to python -m hf_pull;
+configure RunAtLoad and KeepAlive; send agent output to <appdir>/logs/daemon.log.
+Refuse unsupported launchd operations off macOS; keep launchctl and paths
+mockable in tests.
+
 Label: com.hf-pull.daemon
 Plist: ~/Library/LaunchAgents/com.hf-pull.daemon.plist
 """

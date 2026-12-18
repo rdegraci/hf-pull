@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hf-pull — Models</title>
+  <link rel="stylesheet" href="/vendor/bootstrap/css/bootstrap.min.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="p-4">
+  {# ModelListPage stub: table + Create form; Size column shows live GB / downloading. #}
+  <main class="container">
+    <h1>hf-pull</h1>
+    <p class="text-secondary">Model library</p>
+    <form id="create-model-form" method="post" action="/models" class="mb-4">
+      <label for="repo_id" class="form-label">Hub repo ID</label>
+      <div class="input-group">
+        <input type="text" class="form-control" id="repo_id" name="repo_id" required>
+        <button type="submit" class="btn btn-primary">Create</button>
+      </div>
+    </form>
+    <table class="table" id="model-list">
+      <thead>
+        <tr>
+          <th>Repo</th>
+          <th>Size</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {# Populated by Server / StatusPoller in later slices. #}
+      </tbody>
+    </table>
+  </main>
+  <script src="/vendor/bootstrap/js/bootstrap.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,148 @@
+"""Scaffold slice: stubs import, raise NotImplemented where required, paths exist."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+PKG = ROOT / "hf_pull"
+
+
+def test_agents_md_has_product_section():
+    text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "## Product" in text
+    assert "HF_HUB_DISABLE_XET=1" in text
+    assert "com.hf-pull.daemon" in text
+    assert "## Layer map" in text
+    assert "## Stub-to-path conventions" in text
+    assert "## Quality gates" in text
+
+
+def test_infrastructure_stubs_raise():
+    from hf_pull.infrastructure.download_store import DownloadStore
+    from hf_pull.infrastructure.hub_client import HubClient
+    from hf_pull.infrastructure.http_transfer import HttpTransfer
+    from hf_pull.infrastructure.large_file_transfer import LargeFileTransfer
+
+    with pytest.raises(NotImplementedError):
+        HubClient().list_files("org/model")
+    with pytest.raises(NotImplementedError):
+        HubClient().resolve_url("org/model", "a.bin")
+    with pytest.raises(NotImplementedError):
+        HttpTransfer().transfer(
+            repo_id="org/model",
+            remote_path="a.bin",
+            destination=Path("/tmp/a.bin"),
+        )
+    with pytest.raises(NotImplementedError):
+        LargeFileTransfer().transfer(
+            url="https://example.invalid/a.bin",
+            destination=Path("/tmp/a.bin"),
+        )
+    store = DownloadStore()
+    with pytest.raises(NotImplementedError):
+        store.model_dir("org/model")
+    with pytest.raises(NotImplementedError):
+        store.local_size("org/model")
+    with pytest.raises(NotImplementedError):
+        store.inspect_file("org/model", "a.bin")
+    with pytest.raises(NotImplementedError):
+        store.remove_model("org/model")
+
+
+def test_domain_types_and_policy_stubs():
+    from hf_pull.domain.file_status import FileStatus
+    from hf_pull.domain.hang_detector import HangDetector
+    from hf_pull.domain.model_repo import ModelRepo
+    from hf_pull.domain.path_policy import PathPolicy
+    from hf_pull.domain.repo_file import RepoFile
+    from hf_pull.domain.verification import Verification
+    from hf_pull.domain.work_item import WorkItem
+
+    repo = ModelRepo(repo_id="org/model", local_dir=Path("/tmp/model"))
+    assert repo.repo_id == "org/model"
+    file = RepoFile(path="a.bin", expected_size=10, digest=None)
+    item = WorkItem(file=file, status=FileStatus.MISSING)
+    assert item.status is FileStatus.MISSING
+    assert FileStatus.COMPLETE.value == "complete"
+    with pytest.raises(NotImplementedError):
+        PathPolicy().select_path(1)
+    with pytest.raises(NotImplementedError):
+        HangDetector(60.0).is_hung([])
+    with pytest.raises(NotImplementedError):
+        Verification().verify(Path("/tmp/a.bin"), expected_size=1)
+
+
+def test_application_functions_are_callables_and_raise():
+    from hf_pull.application import (
+        build_work_queue,
+        create_model,
+        delete_model,
+        get_model_detail,
+        inventory_repo,
+        list_models,
+        reconcile_model,
+        run_model_download,
+        select_transfer_path,
+        transfer_one_file,
+        update_model,
+        verify_file,
+        watch_for_hang,
+    )
+
+    modules = [
+        inventory_repo.inventory_repo,
+        reconcile_model.reconcile_model,
+        build_work_queue.build_work_queue,
+        select_transfer_path.select_transfer_path,
+        transfer_one_file.transfer_one_file,
+        watch_for_hang.watch_for_hang,
+        verify_file.verify_file,
+        run_model_download.run_model_download,
+        create_model.create_model,
+        update_model.update_model,
+        delete_model.delete_model,
+        list_models.list_models,
+        get_model_detail.get_model_detail,
+    ]
+    for fn in modules:
+        assert callable(fn)
+        with pytest.raises(NotImplementedError):
+            if fn is transfer_one_file.transfer_one_file:
+                fn(
+                    repo_id="org/model",
+                    relative_path="a.bin",
+                    transfer_path="http",
+                )
+            elif fn is watch_for_hang.watch_for_hang:
+                fn(path=Path("/tmp/a.bin"))
+            elif fn is verify_file.verify_file:
+                fn(path=Path("/tmp/a.bin"), expected_size=1)
+            elif fn is select_transfer_path.select_transfer_path:
+                fn(1)
+            elif fn is build_work_queue.build_work_queue:
+                fn([])
+            elif fn is reconcile_model.reconcile_model:
+                fn("org/model", [])
+            elif fn is list_models.list_models:
+                fn()
+            else:
+                fn("org/model")
+
+
+def test_ui_template_stubs_exist():
+    assert (PKG / "web" / "templates" / "model_list.html").is_file()
+    assert (PKG / "web" / "templates" / "model_detail.html").is_file()
+    js = (PKG / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "function statusPoller" in js
+
+
+def test_reused_modules_remain_importable():
+    from hf_pull import cli, daemon, logging_setup, server
+
+    assert callable(cli.main)
+    assert callable(daemon.install)
+    assert callable(logging_setup.setup_session_logging)
+    assert callable(server.create_app)
