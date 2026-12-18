@@ -133,6 +133,9 @@ def test_model_detail_exposes_stable_progress_targets_for_multiple_files():
 def test_app_js_served_and_defines_status_poller():
     js = APP_JS.read_text(encoding="utf-8")
     assert "function statusPoller" in js
+    assert "function showErrorModal" in js
+    assert "function wireActionForms" in js
+    assert "function formatErrorDetail" in js
     assert "NotImplemented" not in js
     assert "textContent" in js
     assert "innerHTML" not in js
@@ -140,6 +143,83 @@ def test_app_js_served_and_defines_status_poller():
         response = client.get("/static/app.js")
     assert response.status_code == 200
     assert "function statusPoller" in response.text
+    assert "function showErrorModal" in response.text
+
+
+def test_format_error_detail_and_show_error_modal_via_jsc():
+    jsc = _jsc_path()
+    app_js = APP_JS.read_text(encoding="utf-8")
+    harness = f"""
+var __shown = null;
+var __alerted = null;
+var modalEl = {{ id: "hf-error-modal" }};
+var bodyEl = {{ textContent: "" }};
+var titleEl = {{ textContent: "" }};
+var document = {{
+  getElementById: function (id) {{
+    if (id === "hf-error-modal") {{
+      return modalEl;
+    }}
+    if (id === "hf-error-modal-body") {{
+      return bodyEl;
+    }}
+    if (id === "hf-error-modal-title") {{
+      return titleEl;
+    }}
+    return null;
+  }},
+}};
+var window = {{
+  bootstrap: {{
+    Modal: {{
+      getOrCreateInstance: function (el) {{
+        return {{
+          show: function () {{
+            __shown = {{
+              elId: el.id,
+              body: bodyEl.textContent,
+              title: titleEl.textContent,
+            }};
+          }},
+        }};
+      }},
+    }},
+  }},
+  alert: function (msg) {{
+    __alerted = String(msg);
+  }},
+}};
+{app_js}
+var busy = formatErrorDetail(
+  "Cannot start download for 'org/m': transfer already active or scheduled"
+);
+var validation = formatErrorDetail([{{ msg: "Field required" }}]);
+showErrorModal(busy, {{ document: document, title: "Cannot continue" }});
+var __results = {{
+  busy: busy,
+  validation: validation,
+  shown: __shown,
+  alerted: __alerted,
+}};
+print(JSON.stringify(__results));
+"""
+    completed = subprocess.run(
+        [str(jsc), "-e", harness],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, (
+        f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+    )
+    lines = [line for line in completed.stdout.splitlines() if line.strip()]
+    payload = json.loads(lines[-1])
+    assert "transfer already active" in payload["busy"]
+    assert payload["validation"] == "Field required"
+    assert payload["shown"]["elId"] == "hf-error-modal"
+    assert "transfer already active" in payload["shown"]["body"]
+    assert payload["shown"]["title"] == "Cannot continue"
+    assert payload["alerted"] is None
 
 
 def _run_jsc(script_body: str) -> dict:

@@ -527,6 +527,11 @@ def _process_work_item(
         record.retry_count = attempt_index
         _update_file_record(repo_id, record, store=store)
         try:
+            # Prefer the inventory-pinned commit SHA on the work item so
+            # HttpTransfer never sees a mutable ref like "main".
+            transfer_kwargs = dict(kwargs)
+            if item.file.revision:
+                transfer_kwargs["revision"] = item.file.revision
             transfer(
                 repo_id=repo_id,
                 relative_path=relative_path,
@@ -534,7 +539,7 @@ def _process_work_item(
                 destination=staged,
                 expected_size=expected_size,
                 digest=digest,
-                **kwargs,
+                **transfer_kwargs,
             )
             record.progress_bytes = _progress_bytes(staged)
             _update_file_record(repo_id, record, store=store)

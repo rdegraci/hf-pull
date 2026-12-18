@@ -213,10 +213,221 @@ function wireCreateModelModal(doc) {
   });
 }
 
+/**
+ * Show a Bootstrap error modal with plain text (never HTML).
+ * Falls back to window.alert when Bootstrap Modal is unavailable.
+ */
+function showErrorModal(message, options) {
+  var opts = options || {};
+  var documentRef =
+    opts.document ||
+    (typeof document !== "undefined" ? document : null);
+  var text =
+    message == null || message === ""
+      ? "Something went wrong."
+      : String(message);
+  var title =
+    opts.title == null || opts.title === ""
+      ? "Error"
+      : String(opts.title);
+
+  if (!documentRef || typeof documentRef.getElementById !== "function") {
+    if (typeof window !== "undefined" && typeof window.alert === "function") {
+      window.alert(text);
+    }
+    return false;
+  }
+
+  var modalEl = documentRef.getElementById("hf-error-modal");
+  var bodyEl = documentRef.getElementById("hf-error-modal-body");
+  var titleEl = documentRef.getElementById("hf-error-modal-title");
+  if (!modalEl || !bodyEl) {
+    if (typeof window !== "undefined" && typeof window.alert === "function") {
+      window.alert(text);
+    }
+    return false;
+  }
+
+  bodyEl.textContent = text;
+  if (titleEl) {
+    titleEl.textContent = title;
+  }
+
+  var bootstrapApi =
+    opts.bootstrap ||
+    (typeof window !== "undefined" ? window.bootstrap : null);
+  var ModalCtor = bootstrapApi && bootstrapApi.Modal;
+  if (ModalCtor && typeof ModalCtor.getOrCreateInstance === "function") {
+    ModalCtor.getOrCreateInstance(modalEl).show();
+    return true;
+  }
+  if (ModalCtor) {
+    new ModalCtor(modalEl).show();
+    return true;
+  }
+  if (typeof window !== "undefined" && typeof window.alert === "function") {
+    window.alert(text);
+  }
+  return false;
+}
+
+function formatErrorDetail(detail) {
+  if (detail == null) {
+    return "Something went wrong.";
+  }
+  if (typeof detail === "string") {
+    return detail;
+  }
+  if (Array.isArray(detail)) {
+    var parts = [];
+    var i;
+    for (i = 0; i < detail.length; i++) {
+      var item = detail[i];
+      if (item == null) {
+        continue;
+      }
+      if (typeof item === "string") {
+        parts.push(item);
+      } else if (typeof item === "object" && item.msg != null) {
+        parts.push(String(item.msg));
+      } else {
+        parts.push(String(item));
+      }
+    }
+    return parts.length ? parts.join(" ") : "Something went wrong.";
+  }
+  if (typeof detail === "object" && detail.msg != null) {
+    return String(detail.msg);
+  }
+  return String(detail);
+}
+
+/**
+ * Intercept forms marked data-hf-action-form: POST via fetch, follow
+ * success redirects, and show #hf-error-modal on 4xx/5xx JSON errors
+ * (e.g. Update while a transfer claim is already held).
+ */
+function wireActionForms(doc, options) {
+  var opts = options || {};
+  var documentRef = doc || (typeof document !== "undefined" ? document : null);
+  if (!documentRef || typeof documentRef.querySelectorAll !== "function") {
+    return;
+  }
+  var fetchImpl =
+    opts.fetch || (typeof fetch !== "undefined" ? fetch : null);
+  var showError = opts.showErrorModal || showErrorModal;
+  var locationRef =
+    opts.location ||
+    (typeof window !== "undefined" ? window.location : null);
+  var forms = documentRef.querySelectorAll("[data-hf-action-form]");
+  var fi;
+  for (fi = 0; fi < forms.length; fi++) {
+    (function (form) {
+      if (!form || typeof form.addEventListener !== "function") {
+        return;
+      }
+      if (form.getAttribute("data-hf-action-wired") === "1") {
+        return;
+      }
+      form.setAttribute("data-hf-action-wired", "1");
+      form.addEventListener("submit", function (event) {
+        if (!fetchImpl) {
+          return;
+        }
+        event.preventDefault();
+        var confirmMsg = form.getAttribute("data-hf-confirm");
+        if (confirmMsg) {
+          var confirmFn =
+            opts.confirm ||
+            (typeof window !== "undefined" ? window.confirm : null);
+          if (typeof confirmFn === "function" && !confirmFn(confirmMsg)) {
+            return;
+          }
+        }
+        var action = form.getAttribute("action") || "";
+        var method = (form.getAttribute("method") || "post").toUpperCase();
+        var formData = new FormData(form);
+        var submitter = event.submitter;
+        if (
+          submitter &&
+          submitter.name &&
+          typeof formData.append === "function"
+        ) {
+          formData.append(submitter.name, submitter.value);
+        }
+
+        Promise.resolve(
+          fetchImpl(action, {
+            method: method,
+            body: formData,
+            credentials: "same-origin",
+            redirect: "manual",
+            headers: { Accept: "application/json" },
+          })
+        )
+          .then(function (response) {
+            if (!response) {
+              showError("Request failed.", { document: documentRef });
+              return;
+            }
+            // Success redirects (303) or opaque filtered redirects.
+            if (
+              response.status === 0 ||
+              response.type === "opaqueredirect" ||
+              (response.status >= 300 && response.status < 400)
+            ) {
+              var next =
+                response.headers &&
+                typeof response.headers.get === "function"
+                  ? response.headers.get("Location")
+                  : null;
+              if (locationRef) {
+                if (next) {
+                  locationRef.href = next;
+                } else if (typeof locationRef.reload === "function") {
+                  locationRef.reload();
+                }
+              }
+              return;
+            }
+            if (response.ok) {
+              if (locationRef && typeof locationRef.reload === "function") {
+                locationRef.reload();
+              }
+              return;
+            }
+            return Promise.resolve(
+              typeof response.json === "function"
+                ? response.json()
+                : Promise.resolve(null)
+            )
+              .catch(function () {
+                return null;
+              })
+              .then(function (payload) {
+                var detail =
+                  payload && Object.prototype.hasOwnProperty.call(payload, "detail")
+                    ? payload.detail
+                    : null;
+                showError(formatErrorDetail(detail), {
+                  document: documentRef,
+                  title: response.status === 409 ? "Cannot continue" : "Error",
+                });
+              });
+          })
+          .catch(function () {
+            showError("Request failed.", { document: documentRef });
+          });
+      });
+    })(forms[fi]);
+  }
+}
+
 if (typeof document !== "undefined" && document.addEventListener) {
   document.addEventListener("DOMContentLoaded", function () {
     startStatusPollerFromDom(document);
     wireCreateModelModal(document);
+    wireActionForms(document);
   });
 }
 
@@ -224,4 +435,7 @@ if (typeof window !== "undefined") {
   window.statusPoller = statusPoller;
   window.startStatusPollerFromDom = startStatusPollerFromDom;
   window.wireCreateModelModal = wireCreateModelModal;
+  window.showErrorModal = showErrorModal;
+  window.formatErrorDetail = formatErrorDetail;
+  window.wireActionForms = wireActionForms;
 }

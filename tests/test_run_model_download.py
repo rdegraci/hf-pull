@@ -132,6 +132,63 @@ def test_call_ordering_largest_first_select_transfer_verify_publish(
         assert record.transfer_path in {"http", "large_file"}
 
 
+def test_file_revision_is_passed_to_transfer(tmp_path: Path) -> None:
+    """Inventory pins a commit SHA on each RepoFile; transfer must receive it
+    instead of a mutable ref like ``main`` (HttpTransfer rejects those)."""
+    store = DownloadStore(tmp_path / "downloads")
+    store.ensure_model("org/pinned")
+    seen_revisions: list[str | None] = []
+    pinned = "5f91d94bd9cd7190a9f3216ff93cd1dd95f2c7be"
+
+    def select_path(expected_size: int, **kwargs: Any) -> str:
+        del expected_size, kwargs
+        return "http"
+
+    def transfer(
+        *,
+        repo_id: str,
+        relative_path: str,
+        transfer_path: str,
+        destination: Path,
+        expected_size: int,
+        **kwargs: Any,
+    ) -> None:
+        del repo_id, relative_path, transfer_path
+        seen_revisions.append(kwargs.get("revision"))
+        Path(destination).parent.mkdir(parents=True, exist_ok=True)
+        Path(destination).write_bytes(b"x" * expected_size)
+
+    def verify(*, path: Path, expected_size: int, **kwargs: Any) -> bool:
+        del kwargs
+        return Path(path).is_file() and Path(path).stat().st_size == expected_size
+
+    queue = [
+        WorkItem(
+            file=RepoFile(
+                path="a.bin",
+                expected_size=4,
+                revision=pinned,
+            ),
+            status=FileStatus.MISSING,
+            local_size=0,
+        )
+    ]
+
+    run_model_download(
+        "org/pinned",
+        store=store,
+        queue=queue,
+        revision="main",
+        max_retries=0,
+        select_path=select_path,
+        transfer=transfer,
+        verify=verify,
+        sleep=lambda _s: None,
+    )
+
+    assert seen_revisions == [pinned]
+
+
 def test_reconciled_kwarg_is_dropped_before_transfer(tmp_path: Path) -> None:
     """update_model used to pass reconciled= into run_model_download; that
     leaked into transfer_one_file and raised TypeError after retries."""

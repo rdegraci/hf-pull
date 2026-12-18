@@ -22,6 +22,7 @@
         method="post"
         action="/models/{{ repo_id }}"
         class="d-inline"
+        data-hf-action-form
       >
         <button type="submit" class="btn btn-secondary" name="action" value="update">Update</button>
       </form>
@@ -30,7 +31,8 @@
         method="post"
         action="/models/{{ repo_id }}"
         class="d-inline"
-        onsubmit="return confirm('Delete this model folder?');"
+        data-hf-action-form
+        data-hf-confirm="Delete this model folder?"
       >
         <input type="hidden" name="confirmed" value="true">
         <button type="submit" class="btn btn-danger" name="action" value="delete">Delete</button>

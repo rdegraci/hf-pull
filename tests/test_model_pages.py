@@ -396,7 +396,9 @@ def test_jinja_model_detail_escapes_paths_and_shows_file_columns(
     assert 'name="action" value="update"' in html
     assert 'name="action" value="delete"' in html
     assert 'name="confirmed" value="true"' in html
-    assert "confirm(" in html
+    assert 'data-hf-action-form' in html
+    assert 'data-hf-confirm="Delete this model folder?"' in html
+    assert 'id="hf-error-modal"' in html
     assert "data-hf-progress" in html
     assert "data-hf-size" in html
     assert "0.050 GB" in html
@@ -453,4 +455,6 @@ def test_server_renders_list_and_detail_from_temp_store(
         assert "http" in detail.text
         assert 'id="update-model-form"' in detail.text
         assert 'id="delete-model-form"' in detail.text
+        assert 'data-hf-action-form' in detail.text
+        assert 'id="hf-error-modal"' in detail.text
         assert "data-hf-progress" in detail.text
