@@ -1,3 +1,9 @@
+"""SessionLog: per-run session-*.log under <appdir>/logs.
+
+Report the session log path at daemon run start and exit. Keep session logs
+separate from daemon.log. Skip session logging for --show-config.
+"""
+
 from __future__ import annotations
 
 import logging

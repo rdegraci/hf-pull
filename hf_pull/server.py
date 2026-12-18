@@ -1,3 +1,9 @@
+"""Server: FastAPI create_app wiring for static mounts, Jinja pages, and routes.
+
+Maps model CRUD and status routes to application functions as slices land.
+User Interface must not touch persistence directly — go through Application.
+"""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -31,3 +37,4 @@ def create_app() -> FastAPI:
         return templates.TemplateResponse(request, "index.html")
 
     return app
+
