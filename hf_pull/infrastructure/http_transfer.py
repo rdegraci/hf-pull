@@ -6,6 +6,7 @@ import argparse
 import base64
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,35 @@ from typing import IO, Sequence
 
 # Hub reads this at import time; the worker process must set it before import.
 ENV_DISABLE_XET = "HF_HUB_DISABLE_XET"
+
+# Full Git SHA-1 only — branches/tags/short SHAs are mutable or ambiguous.
+_IMMUTABLE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def require_immutable_commit(revision: str | None) -> str:
+    """Return a full commit SHA, or raise if omitted or mutable.
+
+    Inventory pins a commit before transfer. Accepting ``main`` (or any other
+    branch/tag) here can stage bytes from a different commit than the one
+    inventoried if the ref advances between those steps.
+    """
+    if revision is None:
+        raise ValueError(
+            "revision is required: pass a resolved immutable commit SHA "
+            "(40 hex characters), not a branch or tag"
+        )
+    text = str(revision).strip().lower()
+    if not text:
+        raise ValueError(
+            "revision is required: pass a resolved immutable commit SHA "
+            "(40 hex characters), not a branch or tag"
+        )
+    if not _IMMUTABLE_COMMIT_RE.fullmatch(text):
+        raise ValueError(
+            f"revision must be a resolved immutable commit SHA "
+            f"(40 hex characters), got {revision!r}"
+        )
+    return text
 
 
 def incomplete_artifact_prefix(remote_path: str) -> str:
@@ -101,8 +131,10 @@ def download_one_file(
     Must only run in a worker whose environment already has
     ``HF_HUB_DISABLE_XET=1`` before this function imports ``huggingface_hub``.
     Leaves the completed bytes at ``destination``; does not publish beyond that
-    staged path.
+    staged path. ``revision`` must be a full immutable commit SHA.
     """
+    pinned = require_immutable_commit(revision)
+
     if os.environ.get(ENV_DISABLE_XET) != "1":
         raise RuntimeError(
             f"{ENV_DISABLE_XET}=1 must be set before importing huggingface_hub"
@@ -118,7 +150,7 @@ def download_one_file(
     downloaded = hf_hub_download(
         repo_id=repo_id,
         filename=remote_path,
-        revision=revision,
+        revision=pinned,
         local_dir=str(local_dir),
     )
     downloaded_path = Path(downloaded)
@@ -195,8 +227,18 @@ def worker_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--repo-id", required=True)
     parser.add_argument("--remote-path", required=True)
     parser.add_argument("--destination", required=True, type=Path)
-    parser.add_argument("--revision", default="main")
+    parser.add_argument(
+        "--revision",
+        required=True,
+        help="resolved immutable commit SHA (40 hex characters)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    try:
+        pinned = require_immutable_commit(args.revision)
+    except ValueError as exc:
+        print(f"http transfer failed: {exc}", file=sys.stderr)
+        return 1
 
     if os.environ.get(ENV_DISABLE_XET) != "1":
         print(
@@ -210,7 +252,7 @@ def worker_main(argv: Sequence[str] | None = None) -> int:
             repo_id=args.repo_id,
             remote_path=args.remote_path,
             destination=args.destination,
-            revision=args.revision,
+            revision=pinned,
         )
     except Exception as exc:  # noqa: BLE001 — worker must map all failures to exit status
         print(f"http transfer failed: {exc}", file=sys.stderr)
@@ -231,6 +273,7 @@ class HttpTransfer:
         destination: Path,
         revision: str,
     ) -> list[str]:
+        pinned = require_immutable_commit(revision)
         return [
             sys.executable,
             "-m",
@@ -242,7 +285,7 @@ class HttpTransfer:
             "--destination",
             str(destination),
             "--revision",
-            revision,
+            pinned,
         ]
 
     def _child_env(self, *, token: str | None) -> dict[str, str]:
@@ -262,15 +305,17 @@ class HttpTransfer:
         repo_id: str,
         remote_path: str,
         destination: Path,
-        revision: str = "main",
+        revision: str,
         token: str | None = None,
     ) -> HttpTransferHandle:
-        """Start one isolated worker for a revision-pinned Hub file.
+        """Start one isolated worker for a commit-pinned Hub file.
 
-        Does not modify the parent process environment. The completed file is
-        left at ``destination`` (staged); this adapter does not publish it into
-        the verified model library layout.
+        ``revision`` must be a resolved immutable commit SHA (40 hex). Does not
+        modify the parent process environment. The completed file is left at
+        ``destination`` (staged); this adapter does not publish it into the
+        verified model library layout.
         """
+        pinned = require_immutable_commit(revision)
         destination = Path(destination)
         local_dir = local_dir_for(destination, remote_path)
         local_dir.mkdir(parents=True, exist_ok=True)
@@ -285,7 +330,7 @@ class HttpTransfer:
                 repo_id=repo_id,
                 remote_path=remote_path,
                 destination=destination,
-                revision=revision,
+                revision=pinned,
             ),
             env=self._child_env(token=token),
             stdout=subprocess.DEVNULL,
@@ -305,15 +350,16 @@ class HttpTransfer:
         repo_id: str,
         remote_path: str,
         destination: Path,
-        revision: str = "main",
+        revision: str,
         token: str | None = None,
     ) -> None:
         """Download one file via the Hub client with Xet disabled (blocking)."""
+        pinned = require_immutable_commit(revision)
         handle = self.start(
             repo_id=repo_id,
             remote_path=remote_path,
             destination=Path(destination),
-            revision=revision,
+            revision=pinned,
             token=token,
         )
         returncode = handle.wait()
@@ -321,7 +367,7 @@ class HttpTransfer:
             stderr = handle.stderr_text().strip()
             detail = f": {stderr}" if stderr else ""
             raise HttpTransferError(
-                f"HTTP transfer failed for {repo_id}@{revision}:{remote_path} "
+                f"HTTP transfer failed for {repo_id}@{pinned}:{remote_path} "
                 f"(exit {returncode}){detail}"
             )
 
