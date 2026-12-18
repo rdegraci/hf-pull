@@ -56,7 +56,7 @@ def test_infrastructure_stubs_raise():
         assert not store.has_model("org/model")
 
 
-def test_domain_types_and_policies():
+def test_domain_types_and_policies(tmp_path):
     from hf_pull.domain.file_status import FileStatus
     from hf_pull.domain.hang_detector import HangDetector
     from hf_pull.domain.model_repo import ModelRepo
@@ -65,7 +65,7 @@ def test_domain_types_and_policies():
     from hf_pull.domain.verification import Verification
     from hf_pull.domain.work_item import WorkItem
 
-    repo = ModelRepo(repo_id="org/model", local_dir=Path("/tmp/model"))
+    repo = ModelRepo(repo_id="org/model", local_dir=tmp_path / "model")
     assert repo.repo_id == "org/model"
     file = RepoFile(path="a.bin", expected_size=10, digest=None)
     item = WorkItem(file=file, status=FileStatus.MISSING)
@@ -74,7 +74,10 @@ def test_domain_types_and_policies():
     # Sub-threshold files select Xet-disabled HTTP.
     assert PathPolicy().select_path(1) == "http"
     assert HangDetector(60.0).is_hung([]) is False
-    assert Verification().verify(Path("/tmp/a.bin"), expected_size=1) is False
+    # Absent under tmp_path — independent of host /tmp leftovers.
+    missing = tmp_path / "a.bin"
+    assert not missing.exists()
+    assert Verification().verify(missing, expected_size=1) is False
 
 
 def test_application_functions(tmp_path):
