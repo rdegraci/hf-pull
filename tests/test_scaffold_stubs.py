@@ -1,4 +1,4 @@
-"""Scaffold slice: stubs import, raise NotImplemented where required, paths exist."""
+"""Smoke tests for scaffold imports, implemented behavior, and UI assets."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def test_infrastructure_stubs_raise():
         assert not store.has_model("org/model")
 
 
-def test_domain_types_and_policy_stubs():
+def test_domain_types_and_policies():
     from hf_pull.domain.file_status import FileStatus
     from hf_pull.domain.hang_detector import HangDetector
     from hf_pull.domain.model_repo import ModelRepo
@@ -71,15 +71,13 @@ def test_domain_types_and_policy_stubs():
     item = WorkItem(file=file, status=FileStatus.MISSING)
     assert item.status is FileStatus.MISSING
     assert FileStatus.COMPLETE.value == "complete"
-    with pytest.raises(NotImplementedError):
-        PathPolicy().select_path(1)
-    # HangDetector is implemented: empty samples are not hung.
+    # Sub-threshold files select Xet-disabled HTTP.
+    assert PathPolicy().select_path(1) == "http"
     assert HangDetector(60.0).is_hung([]) is False
-    # Verification is implemented: missing path fails size check (no raise).
     assert Verification().verify(Path("/tmp/a.bin"), expected_size=1) is False
 
 
-def test_application_functions_are_callables_and_raise():
+def test_application_functions(tmp_path):
     from hf_pull.application import (
         build_work_queue,
         create_model,
@@ -99,7 +97,6 @@ def test_application_functions_are_callables_and_raise():
     from hf_pull.domain.repo_file import RepoFile
     from hf_pull.domain.work_item import WorkItem
 
-    # Implemented in the reconcile/queue slice — callables with real behavior.
     assert callable(reconcile_model.reconcile_model)
     assert callable(build_work_queue.build_work_queue)
     assert build_work_queue.build_work_queue([]) == []
@@ -115,7 +112,7 @@ def test_application_functions_are_callables_and_raise():
         == "a.bin"
     )
 
-    # create/update/delete/run_model_download are implemented — require store=.
+    # Model commands and the download runner require store=.
     assert callable(create_model.create_model)
     assert callable(update_model.update_model)
     assert callable(delete_model.delete_model)
@@ -129,7 +126,7 @@ def test_application_functions_are_callables_and_raise():
     with pytest.raises(TypeError):
         run_model_download.run_model_download("org/model")
 
-    # inventory_repo is implemented — empty Hub tree via injected client.
+    # Inventory can use an injected client without reaching the Hub.
     class _EmptyHub:
         def list_files(self, repo_id: str, **kwargs: object) -> list[dict[str, object]]:
             del repo_id, kwargs
@@ -137,7 +134,6 @@ def test_application_functions_are_callables_and_raise():
 
     assert inventory_repo.inventory_repo("org/model", client=_EmptyHub()) == []
 
-    # list_models / get_model_detail are implemented — require store=.
     assert callable(list_models.list_models)
     assert callable(get_model_detail.get_model_detail)
     with pytest.raises(TypeError):
@@ -145,7 +141,6 @@ def test_application_functions_are_callables_and_raise():
     with pytest.raises(TypeError):
         get_model_detail.get_model_detail("org/model")
 
-    # transfer_one_file / watch_for_hang are implemented (inject worker / clock).
     assert callable(transfer_one_file.transfer_one_file)
     assert callable(watch_for_hang.watch_for_hang)
     with pytest.raises(TypeError, match="destination is required"):
@@ -154,29 +149,17 @@ def test_application_functions_are_callables_and_raise():
             relative_path="a.bin",
             transfer_path="http",
         )
+    missing_file = tmp_path / "a.bin"
     exited = watch_for_hang.watch_for_hang(
-        path=Path("/tmp/a.bin"),
+        path=missing_file,
         poll_worker=lambda: 0,
         stall_interval_seconds=60.0,
     )
     assert exited.hung is False
     assert exited.exit_code == 0
 
-    modules = [
-        select_transfer_path.select_transfer_path,
-        verify_file.verify_file,
-    ]
-    for fn in modules:
-        assert callable(fn)
-        if fn is verify_file.verify_file:
-            # verify_file is implemented: missing path fails verification.
-            assert fn(path=Path("/tmp/a.bin"), expected_size=1) is False
-            continue
-        with pytest.raises(NotImplementedError):
-            if fn is select_transfer_path.select_transfer_path:
-                fn(1)
-            else:
-                fn("org/model")
+    assert select_transfer_path.select_transfer_path(1) == "http"
+    assert verify_file.verify_file(path=missing_file, expected_size=1) is False
 
 
 def test_ui_template_stubs_exist():
