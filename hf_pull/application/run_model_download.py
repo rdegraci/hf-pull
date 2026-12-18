@@ -12,6 +12,7 @@ from typing import Any, Callable, Sequence
 from hf_pull.application.build_work_queue import (
     build_work_queue as default_build_work_queue,
 )
+from hf_pull.application.progress_format import ProgressLogTimer, progress_fields
 from hf_pull.application.select_transfer_path import (
     select_path_kwargs,
     select_transfer_path as default_select_transfer_path,
@@ -560,6 +561,7 @@ def _process_work_item(
 
     max_attempts = 1 + max_retries
     last_error: BaseException | None = None
+    timer = ProgressLogTimer(start_bytes=local_size)
 
     for attempt_index in range(max_attempts):
         record.retry_count = attempt_index
@@ -581,6 +583,17 @@ def _process_work_item(
                 n = max(0, int(nbytes))
                 if expected_size > 0:
                     n = min(n, expected_size)
+                rate = timer.due(max(n, record.progress_bytes))
+                if rate is not None:
+                    _logger.info(
+                        "download progress repo=%s file=%s path=%s %s",
+                        repo_id,
+                        relative_path,
+                        transfer_path,
+                        progress_fields(
+                            max(n, record.progress_bytes), expected_size, rate
+                        ),
+                    )
                 if n <= record.progress_bytes:
                     return
                 record.progress_bytes = n

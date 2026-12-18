@@ -12,6 +12,12 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from hf_pull.application import verify_results as vr
+from hf_pull.application.progress_format import (  # noqa: F401 — re-exported
+    ProgressLogTimer,
+    format_bytes_pair,
+    format_percent,
+    progress_fields,
+)
 from hf_pull.application.create_model import default_transfer_claims
 from hf_pull.application.inventory_repo import (
     inventory_repo as default_inventory_repo,
@@ -34,35 +40,6 @@ _log = logging.getLogger("hf_pull.application.verify_model")
 _DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024
 NETWORK_WORKERS = 1
 LOCAL_WORKERS = 2
-
-
-def format_percent(done: int, total: int) -> str:
-    """Return ``done / total`` as ``xx.xxx`` percent, rounded down.
-
-    Rounding down keeps the value below ``100.000`` until every byte is
-    counted. Integer math avoids float rounding at the third decimal.
-    """
-    if total <= 0:
-        return "100.000"
-    scaled = min(100_000, max(0, int(done)) * 100_000 // int(total))
-    whole, fraction = divmod(scaled, 1_000)
-    return f"{whole}.{fraction:03d}"
-
-
-def format_bytes_pair(done: int, total: int) -> str:
-    """Return ``done / total`` in one decimal (SI) unit chosen from ``total``.
-
-    Both numbers share a unit so they can be compared at a glance.
-    """
-    total = max(0, int(total))
-    done = min(max(0, int(done)), total)
-    if total >= 1000**3:
-        unit, divisor = "GB", 1000**3
-    elif total >= 1000**2:
-        unit, divisor = "MB", 1000**2
-    else:
-        unit, divisor = "KB", 1000
-    return f"{done / divisor:.3f} {unit} / {total / divisor:.3f} {unit}"
 
 
 def progress_label(done: int, total: int) -> str:
@@ -346,6 +323,8 @@ def _hash_files(
     chunk_bytes: int,
 ) -> None:
     save_lock = threading.Lock()
+    with _live_lock:
+        timer = ProgressLogTimer(start_bytes=progress.done_bytes)
 
     def finish(item: RepoFile, entry: dict[str, Any], counted: int) -> None:
         with _live_lock:
@@ -414,6 +393,15 @@ def _hash_files(
             with _live_lock:
                 progress.done_bytes += n
                 progress.file_bytes[item.path] = counted
+                done, total = progress.done_bytes, progress.total_bytes
+            rate = timer.due(done)
+            if rate is not None:
+                _log.info(
+                    "verify progress repo=%s file=%s %s",
+                    repo_id,
+                    item.path,
+                    progress_fields(done, total, rate),
+                )
 
         with _live_lock:
             progress.file_bytes[item.path] = 0

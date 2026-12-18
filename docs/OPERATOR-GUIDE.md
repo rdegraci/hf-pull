@@ -211,6 +211,10 @@ hf-pull daemon status
 `launchctl`. `stop` boots the job out so KeepAlive does not immediately
 respawn it. Run `hf-pull daemon restart` after code or config changes.
 
+`stop` and `restart` refuse while any model is downloading, queued, or
+verifying, and list those models. Cancel them in the UI first, or pass
+`--force` to stop anyway.
+
 A restart stops any running download or Verify and empties the download
 line. Downloads, including queued ones, resume on the next Update; Verify shows `verify interrupted` and resumes on the next Verify.
 
@@ -234,7 +238,10 @@ The CLI prints `Log file: …` when a normal run **starts** and when it
 
 Create, Update, Verify, Delete, and each file transfer write INFO lines to
 stderr (captured in `daemon.log` under the LaunchAgent) and DEBUG lines to
-the session log, including:
+the session log. Every line has a timestamp. The UI's status refreshes
+(`GET /api/status`, every 2 seconds) are not logged. Each daemon start begins
+a new session log, so a run that spans a restart is split across two files;
+`daemon.log` keeps everything. Lines include:
 
 - create/update claimed, thread started, thread finished / failed
 - inventory start/complete (file count and bytes)
@@ -245,6 +252,10 @@ the session log, including:
 - `download cancelled` and `transfer cancelled` after Cancel
 - `verify starting` (files, files to hash, skipped, bytes, workers, sums file)
 - `verify file … result=…` for every file
+- `verify progress …` and `download progress …` once a minute while a file
+  is being hashed or downloaded, with the file, percent, bytes done, and
+  speed, for example
+  `percent=1.234 done=6.298 GB / 510.311 GB rate=19.0 MB/s`
 - `verify finished … state=… verified=… failed=… missing=… unchecked=…
   elapsed_s=…`
 

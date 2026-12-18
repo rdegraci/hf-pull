@@ -12,11 +12,13 @@ Plist: ~/Library/LaunchAgents/com.hf-pull.daemon.plist
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import shutil
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 import yaml
@@ -52,6 +54,31 @@ def _uid() -> int:
 
 def _domain() -> str:
     return f"gui/{_uid()}"
+
+
+BUSY_ACTIVITIES = ("download", "queued", "verify")
+
+
+def busy_models(*, timeout: float = 2.0) -> list[tuple[str, str]]:
+    """Return ``(repo_id, activity)`` for models downloading, queued, or verifying.
+
+    Asks the running server's ``/api/status``. Returns an empty list when the
+    server is not reachable, since there is then nothing to interrupt.
+    """
+    host, port = _load_config()
+    url_host = f"[{host}]" if ":" in host else host
+    url = f"http://{url_host}:{port}/api/status"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            data = json.load(response)
+    except (OSError, ValueError):
+        return []
+    models = data.get("models") if isinstance(data, dict) else None
+    busy: list[tuple[str, str]] = []
+    for model in models or []:
+        if isinstance(model, dict) and model.get("activity") in BUSY_ACTIVITIES:
+            busy.append((str(model.get("repo_id")), str(model.get("activity"))))
+    return busy
 
 
 def _load_config() -> tuple[str, int]:
@@ -225,7 +252,11 @@ def run_server() -> int:
     """Foreground Uvicorn process for daemon run / LaunchAgent."""
     import uvicorn
 
-    from hf_pull.logging_setup import get_logger, session_logging_scope
+    from hf_pull.logging_setup import (
+        get_logger,
+        session_logging_scope,
+        uvicorn_log_config,
+    )
     from hf_pull.server import create_app
 
     app_dir = ensure_app_dir()
@@ -246,7 +277,13 @@ def run_server() -> int:
             log_path,
         )
         try:
-            uvicorn.run(create_app(), host=host, port=port, log_level="info")
+            uvicorn.run(
+                create_app(),
+                host=host,
+                port=port,
+                log_level="info",
+                log_config=uvicorn_log_config(),
+            )
             log.info("Daemon uvicorn exited cleanly")
         except Exception:
             exit_code = 1

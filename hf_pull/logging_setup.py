@@ -84,9 +84,7 @@ def setup_session_logging(
     if console:
         console_handler = logging.StreamHandler(sys.stderr)
         console_handler.setLevel(logging.INFO)
-        console_handler.setFormatter(
-            logging.Formatter("%(levelname)s [%(name)s] %(message)s")
-        )
+        console_handler.setFormatter(formatter)
         logger.addHandler(console_handler)
 
     # Child loggers (hf_pull.application.*, hf_pull.infrastructure.*) propagate
@@ -94,6 +92,44 @@ def setup_session_logging(
     logger.debug("Session logging started: %s", log_path)
     _SESSION_LOG_PATH = log_path
     return log_path
+
+
+STATUS_POLL_PATH = "/api/status"
+
+
+class StatusPollAccessFilter(logging.Filter):
+    """Drop Uvicorn access lines for the UI's status poll.
+
+    The model list polls ``/api/status`` every 2 seconds; logging each one
+    hides the download and Verify lines in ``daemon.log``.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3:
+            return not str(args[2]).startswith(STATUS_POLL_PATH)
+        return True
+
+
+def uvicorn_log_config() -> dict:
+    """Uvicorn logging: timestamps on every line, status polls not logged."""
+    import copy
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    config["formatters"]["default"]["fmt"] = "%(asctime)s %(levelprefix)s %(message)s"
+    config["formatters"]["default"]["datefmt"] = "%Y-%m-%d %H:%M:%S"
+    config["formatters"]["access"]["fmt"] = (
+        '%(asctime)s %(levelprefix)s %(client_addr)s - "%(request_line)s" '
+        "%(status_code)s"
+    )
+    config["formatters"]["access"]["datefmt"] = "%Y-%m-%d %H:%M:%S"
+    config.setdefault("filters", {})["status_poll"] = {
+        "()": "hf_pull.logging_setup.StatusPollAccessFilter"
+    }
+    config["handlers"]["access"]["filters"] = ["status_poll"]
+    return config
 
 
 def shutdown_logging() -> Path | None:

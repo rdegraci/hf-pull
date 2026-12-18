@@ -50,13 +50,41 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "status",
         "run",
     ):
-        daemon_sub.add_parser(name)
+        command = daemon_sub.add_parser(name)
+        if name in ("stop", "restart"):
+            command.add_argument(
+                "--force",
+                action="store_true",
+                help="Stop even while a download or Verify is running.",
+            )
 
     return parser.parse_args(argv)
 
 
+def _refuse_if_busy(action: str, args: argparse.Namespace) -> bool:
+    """Print why ``action`` is refused and return True when work would be lost."""
+    if getattr(args, "force", False):
+        return False
+    busy = daemon.busy_models()
+    if not busy:
+        return False
+    print(
+        f"Refusing to {action}: this would interrupt running work:",
+        file=sys.stderr,
+    )
+    for repo_id, activity in busy:
+        print(f"  {repo_id}: {activity}", file=sys.stderr)
+    print(
+        f"Cancel it in the UI first, or run 'hf-pull daemon {action} --force'.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def _run_daemon_command(args: argparse.Namespace) -> int:
     action = args.daemon_command
+    if action in ("stop", "restart") and _refuse_if_busy(action, args):
+        return 1
     if action == "run":
         return daemon.run_server()
     if action == "install":

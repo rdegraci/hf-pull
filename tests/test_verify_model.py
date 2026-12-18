@@ -377,6 +377,31 @@ def test_network_estimate_uses_slow_nas_rate() -> None:
     assert verify_estimate_label(510_311_062_017, network=False).endswith("local disk")
 
 
+def test_verify_writes_periodic_progress_lines(
+    store: DownloadStore,
+    claims: TransferClaims,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from hf_pull.application import progress_format
+
+    monkeypatch.setattr(progress_format, "PROGRESS_LOG_SECONDS", 0.0)
+    from hf_pull.logging_setup import get_logger
+
+    caplog.set_level("INFO", logger="hf_pull")
+    get_logger().addHandler(caplog.handler)
+    try:
+        _run_verify(store, claims, chunk_bytes=1000)
+    finally:
+        get_logger().removeHandler(caplog.handler)
+    lines = [
+        r.getMessage() for r in caplog.records if "verify progress" in r.getMessage()
+    ]
+    assert any("file=model.safetensors" in line for line in lines)
+    assert all("percent=" in line and "rate=" in line for line in lines)
+    assert any("percent=100.000" in line for line in lines)
+
+
 def test_interrupted_verify_is_reported_after_restart(
     store: DownloadStore,
 ) -> None:
