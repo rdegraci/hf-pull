@@ -126,7 +126,8 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
         panel = client.get("/models/org/smoke", params={"panel": "1"})
         assert panel.status_code == 200
         assert "navbar" not in panel.text
-        assert 'name="ui" value="modal"' in panel.text
+        assert "update-model-form" not in panel.text
+        assert "delete-model-form" not in panel.text
         assert "done.bin" in panel.text
         assert "gap.bin" in panel.text
 
@@ -134,6 +135,9 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
         assert home.status_code == 200
         assert 'id="model-detail-modal"' in home.text
         assert 'data-hf-open-model="org/smoke"' in home.text
+        assert 'class="update-model-form' in home.text
+        assert 'class="delete-model-form' in home.text
+        assert 'action="/models/org/smoke"' in home.text
 
         status = client.get("/api/status")
         assert status.status_code == 200
@@ -157,16 +161,7 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
             follow_redirects=False,
         )
         assert updated.status_code == 303
-        assert updated.headers["location"] == "/models/org/smoke"
-        assert seen_queues[-1] == ["gap.bin"]
-
-        updated_modal = client.post(
-            "/models/org/smoke",
-            data={"action": "update", "ui": "modal"},
-            follow_redirects=False,
-        )
-        assert updated_modal.status_code == 303
-        assert updated_modal.headers["location"] == "/?open=org%2Fsmoke"
+        assert updated.headers["location"] == "/"
         assert seen_queues[-1] == ["gap.bin"]
 
         # Destructive commands stay off GET.
@@ -179,7 +174,7 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
             follow_redirects=False,
         )
         assert rejected.status_code == 303
-        assert rejected.headers["location"].startswith("/models/org/smoke?")
+        assert rejected.headers["location"].startswith("/?")
         assert "error=" in rejected.headers["location"]
         assert store.has_model("org/smoke")
 
@@ -199,6 +194,29 @@ def test_create_detail_status_update_gaps_and_confirmed_delete(
         )
         assert missing.status_code == 303
         assert missing.headers["location"] == "/"
+
+
+def test_create_storage_error_shows_error_modal(
+    store: DownloadStore,
+    claims: TransferClaims,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _denied(repo_id: str) -> None:
+        raise PermissionError(1, "Operation not permitted", "/denied/.lib.tmp")
+
+    monkeypatch.setattr(store, "ensure_model", _denied)
+    with _make_client(store, claims) as client:
+        response = client.post(
+            "/models",
+            data={"repo_id": "org/denied"},
+            follow_redirects=False,
+        )
+    assert response.status_code == 303
+    location = response.headers["location"]
+    assert location.startswith("/?error=")
+    assert "Operation%20not%20permitted" in location
+    assert "error_title=Storage%20error" in location
+    assert not claims.is_busy("org/denied")
 
 
 def test_cross_origin_post_rejected(
@@ -341,6 +359,6 @@ def test_status_completes_while_update_blocked_in_inventory(
             assert status_response.status_code == 200
             assert elapsed < 2.0
             assert update_response.status_code == 303
-            assert update_response.headers["location"] == "/models/org/block"
+            assert update_response.headers["location"] == "/"
 
     asyncio.run(_exercise())

@@ -153,6 +153,88 @@ def test_app_js_served_and_defines_status_poller():
     assert "function showErrorModal" in response.text
 
 
+def test_busy_buttons_show_spinner_and_skip_cancelled_submit_via_jsc():
+    jsc = _jsc_path()
+    app_js = APP_JS.read_text(encoding="utf-8")
+    harness = f"""
+var __submitListener = null;
+function __makeButton(label) {{
+  var attrs = {{ "data-hf-busy-label": label, type: "submit" }};
+  return {{
+    attrs: attrs,
+    children: [],
+    disabled: false,
+    textContent: "orig",
+    getAttribute: function (n) {{
+      return Object.prototype.hasOwnProperty.call(attrs, n) ? attrs[n] : null;
+    }},
+    setAttribute: function (n, v) {{ attrs[n] = String(v); }},
+    hasAttribute: function (n) {{
+      return Object.prototype.hasOwnProperty.call(attrs, n);
+    }},
+    appendChild: function (c) {{ this.children.push(c); }},
+    closest: function () {{ return group; }},
+  }};
+}}
+var update = __makeButton("Updating…");
+var del = __makeButton("Deleting…");
+var group = {{
+  querySelectorAll: function () {{ return [update, del]; }},
+}};
+var document = {{
+  addEventListener: function (type, fn) {{
+    if (type === "submit") {{ __submitListener = fn; }}
+  }},
+  createElement: function (tag) {{
+    return {{
+      tag: tag,
+      className: "",
+      setAttribute: function () {{}},
+    }};
+  }},
+  createTextNode: function (t) {{ return {{ text: t }}; }},
+}};
+{app_js}
+var __deferred = [];
+wireBusyButtons(document, {{ defer: function (fn) {{ __deferred.push(fn); }} }});
+
+__submitListener({{ defaultPrevented: true, submitter: del }});
+var cancelledBusy = del.getAttribute("data-hf-busy");
+
+__submitListener({{ defaultPrevented: false, submitter: update }});
+var spinnerClass = update.children[0].className;
+var labelText = update.children[1].text;
+var disabledBeforeDefer = update.disabled;
+__deferred.forEach(function (fn) {{ fn(); }});
+
+print(JSON.stringify({{
+  cancelledBusy: cancelledBusy,
+  spinnerClass: spinnerClass,
+  labelText: labelText,
+  disabledBeforeDefer: disabledBeforeDefer,
+  updateDisabled: update.disabled,
+  deleteDisabled: del.disabled,
+}}));
+"""
+    completed = subprocess.run(
+        [str(jsc), "-e", harness],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, (
+        f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+    )
+    lines = [line for line in completed.stdout.splitlines() if line.strip()]
+    payload = json.loads(lines[-1])
+    assert payload["cancelledBusy"] is None
+    assert "spinner-border" in payload["spinnerClass"]
+    assert payload["labelText"] == "Updating…"
+    assert payload["disabledBeforeDefer"] is False
+    assert payload["updateDisabled"] is True
+    assert payload["deleteDisabled"] is True
+
+
 def test_show_error_from_query_via_jsc():
     jsc = _jsc_path()
     app_js = APP_JS.read_text(encoding="utf-8")

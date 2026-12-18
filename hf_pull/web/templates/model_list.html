@@ -43,13 +43,39 @@
             >{{ model.size_label }}</span>
           </td>
           <td>
-            <button
-              type="button"
-              class="btn btn-sm btn-secondary"
-              data-hf-open-model="{{ model.repo_id }}"
-            >
-              Open
-            </button>
+            <div class="model-actions d-flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="btn btn-sm btn-secondary"
+                data-hf-open-model="{{ model.repo_id }}"
+              >Open</button>
+              <form
+                class="update-model-form m-0"
+                method="post"
+                action="/models/{{ model.repo_id }}"
+              >
+                <button
+                  type="submit"
+                  class="btn btn-sm btn-secondary"
+                  name="action" value="update"
+                  data-hf-busy-label="Updating…"
+                >Update</button>
+              </form>
+              <form
+                class="delete-model-form m-0"
+                method="post"
+                action="/models/{{ model.repo_id }}"
+                onsubmit="return confirm('Delete this model folder?');"
+              >
+                <input type="hidden" name="confirmed" value="true">
+                <button
+                  type="submit"
+                  class="btn btn-sm btn-danger"
+                  name="action" value="delete"
+                  data-hf-busy-label="Deleting…"
+                >Delete</button>
+              </form>
+            </div>
           </td>
         </tr>
         {% else %}

@@ -498,57 +498,73 @@ function wireOpenModelModal(doc, options) {
   return { openModel: openModel, stopPanelPoller: stopPanelPoller };
 }
 
-function openModelFromQuery(doc, openApi, options) {
-  var opts = options || {};
-  var locationRef =
-    opts.location ||
-    (typeof window !== "undefined" ? window.location : null);
-  var historyRef =
-    opts.history ||
-    (typeof window !== "undefined" ? window.history : null);
-  if (!openApi || typeof openApi.openModel !== "function" || !locationRef) {
+/**
+ * Show a spinner on a submit button marked [data-hf-busy-label] while its
+ * form posts normally, and disable sibling action buttons so a second click
+ * cannot race the first.
+ */
+function markButtonBusy(button, doc) {
+  var documentRef = doc || (typeof document !== "undefined" ? document : null);
+  if (!button || !documentRef || button.getAttribute("data-hf-busy") === "1") {
     return false;
   }
-  var repoId = _queryParam(locationRef.search, "open");
-  if (!repoId) {
-    return false;
-  }
-  openApi.openModel(repoId);
-  if (
-    historyRef &&
-    typeof historyRef.replaceState === "function" &&
-    typeof locationRef.pathname === "string"
-  ) {
-    // Keep error= for showErrorFromQuery; drop only open=.
-    var search = String(locationRef.search || "");
-    if (search.charAt(0) === "?") {
-      search = search.slice(1);
-    }
-    var kept = [];
-    var parts = search ? search.split("&") : [];
-    var i;
-    for (i = 0; i < parts.length; i++) {
-      if (parts[i].indexOf("open=") === 0) {
-        continue;
-      }
-      if (parts[i]) {
-        kept.push(parts[i]);
-      }
-    }
-    var next = locationRef.pathname + (kept.length ? "?" + kept.join("&") : "");
-    historyRef.replaceState(null, "", next);
-  }
+  button.setAttribute("data-hf-busy", "1");
+  var label = button.getAttribute("data-hf-busy-label") || "Working…";
+  button.textContent = "";
+  var spinner = documentRef.createElement("span");
+  spinner.className = "spinner-border spinner-border-sm me-1";
+  spinner.setAttribute("role", "status");
+  spinner.setAttribute("aria-hidden", "true");
+  button.appendChild(spinner);
+  button.appendChild(documentRef.createTextNode(label));
   return true;
+}
+
+function wireBusyButtons(doc, options) {
+  var opts = options || {};
+  var documentRef = doc || (typeof document !== "undefined" ? document : null);
+  if (!documentRef || typeof documentRef.addEventListener !== "function") {
+    return;
+  }
+  var defer =
+    opts.defer ||
+    function (fn) {
+      setTimeout(fn, 0);
+    };
+  documentRef.addEventListener("submit", function (event) {
+    // Respect a cancelled confirm() on Delete.
+    if (event.defaultPrevented) {
+      return;
+    }
+    var button = event.submitter;
+    if (!button || typeof button.getAttribute !== "function") {
+      return;
+    }
+    if (!button.hasAttribute("data-hf-busy-label")) {
+      return;
+    }
+    markButtonBusy(button, documentRef);
+    var group =
+      typeof button.closest === "function"
+        ? button.closest(".model-actions")
+        : null;
+    var buttons = group ? group.querySelectorAll("button[type=submit]") : [button];
+    // Disable after the browser has captured the submitter's name/value.
+    defer(function () {
+      var i;
+      for (i = 0; i < buttons.length; i++) {
+        buttons[i].disabled = true;
+      }
+    });
+  });
 }
 
 if (typeof document !== "undefined" && document.addEventListener) {
   document.addEventListener("DOMContentLoaded", function () {
     startStatusPollerFromDom(document);
+    wireBusyButtons(document);
     wireCreateModelModal(document);
-    var openApi = wireOpenModelModal(document);
-    // Consume open= before error handling so both can appear together
-    // (e.g. Update conflict returns ``/?open=repo&error=...``).
-    openModelFromQuery(document, openApi);
+    wireOpenModelModal(document);
     showErrorFromQuery(document);
   });
 }
@@ -561,5 +577,14 @@ if (typeof window !== "undefined") {
   window.formatErrorDetail = formatErrorDetail;
   window.showErrorFromQuery = showErrorFromQuery;
   window.wireOpenModelModal = wireOpenModelModal;
-  window.openModelFromQuery = openModelFromQuery;
+  window.wireBusyButtons = wireBusyButtons;
+  window.markButtonBusy = markButtonBusy;
+  // Back/forward cache can restore a page with a spinning, disabled button.
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("pageshow", function (event) {
+      if (event.persisted && window.location) {
+        window.location.reload();
+      }
+    });
+  }
 }

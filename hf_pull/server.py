@@ -6,6 +6,7 @@ User Interface must not touch persistence directly — go through Application.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlparse
@@ -40,6 +41,8 @@ from hf_pull.application.update_settings import (
 )
 from hf_pull.infrastructure.download_store import DownloadStore
 from hf_pull.paths import ensure_app_dir, load_operator_config
+
+_log = logging.getLogger(__name__)
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 
@@ -93,6 +96,19 @@ def _error_redirect(path: str, message: str, *, title: str = "Cannot continue") 
         url=f"{path}{sep}{query}",
         status_code=status.HTTP_303_SEE_OTHER,
     )
+
+
+def _storage_error_redirect(path: str, exc: OSError) -> RedirectResponse:
+    """Explain a filesystem failure (e.g. download folder not writable)."""
+    where = getattr(exc, "filename", None)
+    reason = exc.strerror or str(exc)
+    message = (
+        f"Cannot write to the download folder: {reason}"
+        + (f" ({where})" if where else "")
+        + ". Check that the folder exists and that the hf-pull daemon is "
+        "allowed to write there."
+    )
+    return _error_redirect(path, message, title="Storage error")
 
 
 def create_app(
@@ -215,6 +231,9 @@ def create_app(
             app_create_model(normalized, **_command_kwargs())
         except TransferClaimError as exc:
             return _error_redirect("/", str(exc))
+        except OSError as exc:
+            _log.exception("create failed with storage error repo=%s", normalized)
+            return _storage_error_redirect("/", exc)
         # Stay on the model library; the new row appears there (download starts
         # in the background). Do not open the detail page.
         return RedirectResponse(
@@ -228,15 +247,12 @@ def create_app(
         repo_id: str,
         action: str = Form(...),
         confirmed: str | None = Form(None),
-        ui: str | None = Form(None),
     ) -> Response:
         _require_same_origin(request)
         action_name = action.strip().lower()
         kwargs = _command_kwargs()
-        detail_path = f"/models/{repo_id}"
-        from_modal = str(ui or "").strip().lower() == "modal"
-        list_open = f"/?open={quote(repo_id, safe='')}"
-        stay_path = list_open if from_modal else detail_path
+        # Update/Delete live on the model library rows; always return there.
+        stay_path = "/"
 
         if action_name == "update":
             try:
@@ -245,6 +261,9 @@ def create_app(
                 return _error_redirect("/", str(exc), title="Model not found")
             except TransferClaimError as exc:
                 return _error_redirect(stay_path, str(exc))
+            except OSError as exc:
+                _log.exception("update failed with storage error repo=%s", repo_id)
+                return _storage_error_redirect(stay_path, exc)
             return RedirectResponse(
                 url=stay_path,
                 status_code=status.HTTP_303_SEE_OTHER,
@@ -275,6 +294,9 @@ def create_app(
                 return _error_redirect("/", str(exc), title="Model not found")
             except ModelBusyError as exc:
                 return _error_redirect(stay_path, str(exc))
+            except OSError as exc:
+                _log.exception("delete failed with storage error repo=%s", repo_id)
+                return _storage_error_redirect(stay_path, exc)
             return RedirectResponse(
                 url="/",
                 status_code=status.HTTP_303_SEE_OTHER,

@@ -15,32 +15,6 @@
       {% if model is defined and model.active %}data-hf-active="1"{% endif %}
     >{% if model is defined %}{{ model.size_label }}{% else %}{{ size_label }}{% endif %}</span>
   </p>
-  <div class="mb-3 model-actions">
-    <form
-      id="update-model-form"
-      method="post"
-      action="/models/{{ repo_id }}"
-      class="d-inline"
-    >
-      {% if modal_ui %}
-      <input type="hidden" name="ui" value="modal">
-      {% endif %}
-      <button type="submit" class="btn btn-secondary" name="action" value="update">Update</button>
-    </form>
-    <form
-      id="delete-model-form"
-      method="post"
-      action="/models/{{ repo_id }}"
-      class="d-inline"
-      onsubmit="return confirm('Delete this model folder?');"
-    >
-      {% if modal_ui %}
-      <input type="hidden" name="ui" value="modal">
-      {% endif %}
-      <input type="hidden" name="confirmed" value="true">
-      <button type="submit" class="btn btn-danger" name="action" value="delete">Delete</button>
-    </form>
-  </div>
   <table class="table" id="file-list">
     <thead>
       <tr>

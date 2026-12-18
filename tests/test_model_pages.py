@@ -402,12 +402,9 @@ def test_jinja_model_detail_escapes_paths_and_shows_file_columns(
 
     assert 'class="navbar' in html
     assert 'href="/settings"' in html
-    assert 'id="update-model-form"' in html
-    assert 'id="delete-model-form"' in html
-    assert 'name="action" value="update"' in html
-    assert 'name="action" value="delete"' in html
-    assert 'name="confirmed" value="true"' in html
-    assert "confirm(" in html
+    assert "update-model-form" not in html
+    assert "delete-model-form" not in html
+    assert 'name="action"' not in html
     assert 'id="hf-error-modal"' in html
     assert "data-hf-progress" in html
     assert "data-hf-size" in html
@@ -453,6 +450,14 @@ def test_server_renders_list_and_detail_from_temp_store(
         assert " downloading" not in listing.text
         assert "data-hf-size" in listing.text
         assert "/static/app.css" in listing.text
+        assert 'class="update-model-form' in listing.text
+        assert 'class="delete-model-form' in listing.text
+        assert 'name="action" value="update"' in listing.text
+        assert 'name="action" value="delete"' in listing.text
+        assert 'name="confirmed" value="true"' in listing.text
+        assert "confirm(" in listing.text
+        assert 'data-hf-busy-label="Updating…"' in listing.text
+        assert 'data-hf-busy-label="Deleting…"' in listing.text
 
         detail = client.get("/models/org/page")
         assert detail.status_code == 200
@@ -463,7 +468,7 @@ def test_server_renders_list_and_detail_from_temp_store(
         assert "Transfer path" in detail.text
         assert "large_file" in detail.text
         assert "http" in detail.text
-        assert 'id="update-model-form"' in detail.text
-        assert 'id="delete-model-form"' in detail.text
+        assert "update-model-form" not in detail.text
+        assert "delete-model-form" not in detail.text
         assert 'id="hf-error-modal"' in detail.text
         assert "data-hf-progress" in detail.text
