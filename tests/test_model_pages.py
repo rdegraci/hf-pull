@@ -16,7 +16,12 @@ from hf_pull.application.list_models import (
     list_models,
     size_label_for,
 )
-from hf_pull.application.run_model_download import reset_download_states
+from hf_pull.application import run_model_download as run_model_download_mod
+from hf_pull.application.run_model_download import (
+    FileAttemptState,
+    ModelDownloadState,
+    reset_download_states,
+)
 from hf_pull.application.transfer_claims import TransferClaims
 from hf_pull.domain.path_policy import DEFAULT_SIZE_THRESHOLD_BYTES
 from hf_pull.domain.repo_file import RepoFile
@@ -61,6 +66,29 @@ def _inventory_mixed(repo_id: str, **kwargs: Any) -> list[RepoFile]:
             expected_size=DEFAULT_SIZE_THRESHOLD_BYTES,
         ),
     ]
+
+
+def _seed_file_outcome(
+    repo_id: str,
+    relative_path: str,
+    *,
+    expected_size: int,
+    outcome: str,
+    progress_bytes: int = 0,
+    retry_count: int = 0,
+    transfer_path: str | None = "http",
+) -> None:
+    """Inject a prior runner attempt outcome into in-process download state."""
+    state = ModelDownloadState(repo_id=repo_id, active=False)
+    state.files[relative_path] = FileAttemptState(
+        relative_path=relative_path,
+        expected_size=expected_size,
+        transfer_path=transfer_path,
+        progress_bytes=progress_bytes,
+        retry_count=retry_count,
+        outcome=outcome,
+    )
+    run_model_download_mod._download_states[repo_id] = state
 
 
 def test_format_size_gb_uses_decimal_gigabytes_to_three_places() -> None:
@@ -192,6 +220,99 @@ def test_get_model_detail_file_fields_and_path_policy(
     assert huge["transfer_path"] == "large_file"
     assert huge["progress_label"] == "0 %"
     assert huge["retry_count"] == 0
+
+
+def test_get_model_detail_stale_complete_outcome_does_not_mask_missing_or_invalid(
+    store: DownloadStore,
+    claims: TransferClaims,
+) -> None:
+    """A prior success must not override live reconcile for gone or truncated files."""
+    create_model(
+        "org/stale-ok",
+        store=store,
+        claims=claims,
+        run_download=lambda *a, **k: None,
+        background=False,
+    )
+    model_dir = store.model_dir("org/stale-ok")
+    (model_dir / "weights").mkdir(parents=True)
+    (model_dir / "weights" / "model.safetensors").write_bytes(b"truncated")
+
+    state = ModelDownloadState(repo_id="org/stale-ok", active=False)
+    state.files["config.json"] = FileAttemptState(
+        relative_path="config.json",
+        expected_size=1000,
+        transfer_path="http",
+        progress_bytes=1000,
+        outcome="complete",
+    )
+    state.files["weights/model.safetensors"] = FileAttemptState(
+        relative_path="weights/model.safetensors",
+        expected_size=2_500_000_000,
+        transfer_path="http",
+        progress_bytes=2_500_000_000,
+        outcome="complete",
+    )
+    run_model_download_mod._download_states["org/stale-ok"] = state
+
+    def inventory(repo_id: str, **kwargs: Any) -> list[RepoFile]:
+        del repo_id, kwargs
+        return [
+            RepoFile(path="config.json", expected_size=1000),
+            RepoFile(path="weights/model.safetensors", expected_size=2_500_000_000),
+        ]
+
+    detail = get_model_detail(
+        "org/stale-ok",
+        store=store,
+        claims=claims,
+        inventory=inventory,
+    )
+    by_path = {row["path"]: row for row in detail["files"]}
+    assert by_path["config.json"]["status"] == "missing"
+    assert by_path["weights/model.safetensors"]["status"] == "incomplete"
+
+
+def test_get_model_detail_stale_failed_outcome_does_not_mask_complete(
+    store: DownloadStore,
+    claims: TransferClaims,
+) -> None:
+    """A prior failure must not override live reconcile when the file is valid."""
+    create_model(
+        "org/stale-fail",
+        store=store,
+        claims=claims,
+        run_download=lambda *a, **k: None,
+        background=False,
+    )
+    model_dir = store.model_dir("org/stale-fail")
+    (model_dir / "config.json").write_bytes(b"x" * 1000)
+    _seed_file_outcome(
+        "org/stale-fail",
+        "config.json",
+        expected_size=1000,
+        outcome="failed",
+        progress_bytes=100,
+        retry_count=2,
+        transfer_path="http",
+    )
+
+    def inventory(repo_id: str, **kwargs: Any) -> list[RepoFile]:
+        del repo_id, kwargs
+        return [RepoFile(path="config.json", expected_size=1000)]
+
+    detail = get_model_detail(
+        "org/stale-fail",
+        store=store,
+        claims=claims,
+        inventory=inventory,
+        verify=lambda **kwargs: True,
+    )
+    row = detail["files"][0]
+    assert row["path"] == "config.json"
+    assert row["status"] == "complete"
+    assert row["retry_count"] == 2
+    assert row["transfer_path"] == "http"
 
 
 def test_jinja_model_list_escapes_repo_names_and_exposes_status_targets(
