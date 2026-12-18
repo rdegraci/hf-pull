@@ -8,8 +8,12 @@
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body class="p-4">
-  {# ModelListPage stub: table + Create form; Size column shows live GB / downloading. #}
-  <main class="container">
+  {# ModelListPage: table + Create form; Size column shows live GB / downloading. #}
+  <main
+    class="container"
+    data-hf-status-root
+    data-hf-status-url="/api/status"
+  >
     <h1>hf-pull</h1>
     <p class="text-secondary">Model library</p>
     <form id="create-model-form" method="post" action="/models" class="mb-4">
@@ -28,7 +32,17 @@
         </tr>
       </thead>
       <tbody>
-        {# Populated by Server / StatusPoller in later slices. #}
+        {% for model in models %}
+        <tr data-repo-id="{{ model.repo_id }}">
+          <td>{{ model.repo_id }}</td>
+          <td>
+            <span data-hf-size data-repo-id="{{ model.repo_id }}">{{ model.size_label }}</span>
+          </td>
+          <td>
+            <a class="btn btn-sm btn-secondary" href="/models/{{ model.repo_id }}">Open</a>
+          </td>
+        </tr>
+        {% endfor %}
       </tbody>
     </table>
   </main>
