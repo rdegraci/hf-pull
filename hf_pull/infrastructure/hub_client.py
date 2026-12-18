@@ -101,7 +101,9 @@ def _entry_digest(entry: Any) -> str | None:
     if not sha256:
         return None
     text = str(sha256).strip().lower()
-    if not text or any(c not in "0123456789abcdef" for c in text):
+    # SHA-256 is exactly 64 hex chars; truncated/padded values must be absent
+    # so verification does not fail against a correctly downloaded file.
+    if len(text) != 64 or any(c not in "0123456789abcdef" for c in text):
         return None
     return f"sha256:{text}"
 

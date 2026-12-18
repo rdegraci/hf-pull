@@ -93,6 +93,52 @@ def test_inventory_lfs_digest_metadata() -> None:
     assert by_path["config.json"].digest is None
 
 
+def test_inventory_truncated_lfs_digest_treated_as_absent() -> None:
+    """Truncated hex must not become a Verification digest (exact 64 required)."""
+    truncated = "d88b0d6a6ff9c3f8151f9d3228f57092"  # 32 hex chars, not 64
+    api = _api_with_tree(
+        [
+            _file(
+                "truncated.bin",
+                1000,
+                lfs=SimpleNamespace(size=1000, sha256=truncated),
+            ),
+            _file(
+                "oid-short.bin",
+                2000,
+                lfs={"oid": "abc123", "size": 2000},
+            ),
+        ],
+        sha="truncsha",
+    )
+    client = HubClient(api=api)
+
+    files = inventory_repo("org/trunc", client=client)
+    by_path = {f.path: f for f in files}
+
+    assert by_path["truncated.bin"].digest is None
+    assert by_path["oid-short.bin"].digest is None
+
+
+def test_inventory_oversized_lfs_digest_treated_as_absent() -> None:
+    """More than 64 hex characters is malformed; treat as no digest."""
+    oversized = "a" * 65
+    api = _api_with_tree(
+        [
+            _file(
+                "long.bin",
+                50,
+                lfs=SimpleNamespace(size=50, sha256=oversized),
+            ),
+        ],
+        sha="longsha",
+    )
+    client = HubClient(api=api)
+
+    files = inventory_repo("org/long", client=client)
+    assert files[0].digest is None
+
+
 def test_inventory_paginated_hub_tree() -> None:
     """list_repo_tree may yield across pages; inventory must keep every file."""
 
