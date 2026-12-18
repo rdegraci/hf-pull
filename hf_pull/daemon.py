@@ -29,8 +29,13 @@ DEFAULT_PORT = 3066
 
 
 def require_macos() -> None:
+    """Refuse launchd lifecycle ops off macOS; foreground ``daemon run`` stays available."""
     if sys.platform != "darwin":
-        raise RuntimeError("hf-pull daemon requires macOS.")
+        raise RuntimeError(
+            "LaunchAgent commands (install, uninstall, start, stop, restart, "
+            "status) require macOS. Use 'hf-pull daemon run' for foreground "
+            "on Linux or other platforms."
+        )
 
 
 def default_label() -> str:
@@ -126,10 +131,7 @@ def start() -> None:
     # Job may be unloaded after stop/bootout — bring the plist back.
     plist = default_plist_path()
     if not plist.is_file():
-        raise RuntimeError(
-            result.stderr.strip()
-            or "daemon not installed; run: hf-pull daemon install"
-        )
+        raise RuntimeError("daemon not installed; run: hf-pull daemon install")
     boot = _launchctl(["bootstrap", _domain(), str(plist)])
     if boot.returncode != 0 and "already bootstrapped" not in (boot.stderr or ""):
         loaded = _launchctl(["load", "-w", str(plist)])

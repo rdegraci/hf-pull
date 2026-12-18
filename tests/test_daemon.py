@@ -13,6 +13,7 @@ def test_require_macos(monkeypatch):
     except RuntimeError as exc:
         raised = True
         assert "macOS" in str(exc)
+        assert "daemon run" in str(exc)
     assert raised
 
 
