@@ -114,10 +114,24 @@ def install() -> str:
 
 
 def uninstall() -> None:
+    """Remove the LaunchAgent job, then delete the saved plist.
+
+    Only unlink the plist after bootout/unload succeeds or the GUI job is
+    confirmed absent. If removal fails and the job is still loaded, report
+    the launchctl error and retain the plist so KeepAlive cannot outlive
+    the install record.
+    """
     require_macos()
     plist = default_plist_path()
-    _launchctl(["bootout", f"{_domain()}/{LABEL}"])
-    _launchctl(["unload", "-w", str(plist)])
+    target = f"{_domain()}/{LABEL}"
+    result = _launchctl(["bootout", target])
+    if result.returncode != 0:
+        unloaded = _launchctl(["unload", "-w", str(plist)])
+        if unloaded.returncode != 0 and _job_is_loaded(target):
+            raise RuntimeError(
+                (result.stderr or unloaded.stderr or "").strip()
+                or "launchctl uninstall failed"
+            )
     if plist.exists():
         plist.unlink()
 
