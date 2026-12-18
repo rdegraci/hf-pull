@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from hf_pull.application.verify_file import verify_file
 from hf_pull.domain.verification import Verification
 
@@ -170,6 +172,47 @@ def test_rejects_shake_digest_without_raising(tmp_path: Path) -> None:
     path.write_bytes(data)
     # Plausible Hub-style digest; verifier does not support variable-length XOFs.
     digest = "shake_128:" + ("ab" * 16)
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=len(data), digest=digest
+        )
+        is False
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=len(data),
+            digest=digest,
+            hash_verify=True,
+        )
+        is False
+    )
+
+
+def test_rejects_digest_io_error_without_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Size can match, then digest open/read fails — return False, do not raise.
+
+    Mimics the file disappearing (or becoming unreadable) after the size
+    check succeeds: open raises OSError during the digest stream.
+    """
+    data = b"digest-io-fail"
+    path = tmp_path / "io-fail.bin"
+    path.write_bytes(data)
+    digest = _sha256_digest(data)
+    target = path.resolve()
+    real_open = Path.open
+
+    def open_raising_oserror(
+        self: Path, *args: object, **kwargs: object
+    ) -> object:
+        if self.resolve() == target:
+            raise OSError("simulated digest read failure")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_raising_oserror)
+
     assert (
         Verification(hash_verify=True).verify(
             path, expected_size=len(data), digest=digest
