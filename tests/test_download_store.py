@@ -50,7 +50,9 @@ def test_fresh_store_reopens_records_inventory_and_outcomes(tmp_path: Path) -> N
 
     model_dir = store.model_dir("org/weights")
     (model_dir / "large.bin").write_bytes(b"x" * 100)
-    (model_dir / "small.bin.part").write_bytes(b"abcd")
+    staged_small = store.staged_path_for("org/weights", "small.bin")
+    staged_small.parent.mkdir(parents=True, exist_ok=True)
+    staged_small.write_bytes(b"abcd")
 
     fresh = DownloadStore(dest)
     assert fresh.has_model("org/weights")
@@ -76,7 +78,7 @@ def test_fresh_store_reopens_records_inventory_and_outcomes(tmp_path: Path) -> N
 
     assert fresh.model_dir("org/weights") == model_dir
     assert (model_dir / "large.bin").is_file()
-    assert (model_dir / "small.bin.part").is_file()
+    assert staged_small.is_file()
 
 
 def test_atomic_record_update_survives_reopen(tmp_path: Path) -> None:
@@ -115,7 +117,9 @@ def test_partial_byte_accounting_includes_staged_not_neighbors(
     a_dir = store.model_dir("org/a")
     b_dir = store.model_dir("org/b")
     (a_dir / "done.bin").write_bytes(b"0123456789")  # 10 final
-    (a_dir / "gap.bin.part").write_bytes(b"xyz")  # 3 staged
+    staged_gap = store.staged_path_for("org/a", "gap.bin")
+    staged_gap.parent.mkdir(parents=True, exist_ok=True)
+    staged_gap.write_bytes(b"xyz")  # 3 staged
     (b_dir / "other.bin").write_bytes(b"neighbor-bytes")  # neighbor only
 
     assert store.local_size("org/a") == 13
@@ -140,15 +144,70 @@ def test_staging_distinct_from_final(tmp_path: Path) -> None:
     store.ensure_model("org/model")
     model_dir = store.model_dir("org/model")
     (model_dir / "shard.bin").write_bytes(b"final-data")
-    (model_dir / "shard.bin.part").write_bytes(b"stale-partial")
+    staged = store.staged_path_for("org/model", "shard.bin")
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_bytes(b"stale-partial")
 
     info = store.inspect_file("org/model", "shard.bin")
     assert info["present"] is True
     assert info["incomplete"] is False
     assert info["size"] == len(b"final-data")
     # Staged sibling may still exist on disk but final wins for classification.
-    assert Path(info["staged_path"]).name == "shard.bin.part"
+    assert Path(info["staged_path"]) == staged
+    assert ".hf_pull_staging" in Path(info["staged_path"]).parts
     assert Path(info["final_path"]).name == "shard.bin"
+
+
+def test_final_dot_part_never_staging_for_sibling(tmp_path: Path) -> None:
+    """Hub files ``weights`` and ``weights.part`` must not share staging."""
+    store = DownloadStore(tmp_path / "downloads")
+    store.ensure_model("org/model")
+    store.update_inventory(
+        "org/model",
+        [
+            RepoFile(path="weights", expected_size=100),
+            RepoFile(path="weights.part", expected_size=50),
+        ],
+    )
+    model_dir = store.model_dir("org/model")
+
+    # Only the Hub file literally named weights.part is present as a final.
+    (model_dir / "weights.part").write_bytes(b"y" * 50)
+
+    weights = store.inspect_file("org/model", "weights")
+    weights_part = store.inspect_file("org/model", "weights.part")
+
+    assert weights["present"] is False
+    assert weights["incomplete"] is False
+    assert weights["staged"] is False
+    assert weights["size"] == 0
+    assert Path(weights["staged_path"]) != Path(weights_part["final_path"])
+    assert Path(weights["staged_path"]).name == "weights"
+    assert ".hf_pull_staging" in Path(weights["staged_path"]).parts
+
+    assert weights_part["present"] is True
+    assert weights_part["incomplete"] is False
+    assert weights_part["size"] == 50
+    assert Path(weights_part["final_path"]).name == "weights.part"
+    assert Path(weights_part["staged_path"]) != Path(weights_part["final_path"])
+    assert Path(weights_part["staged_path"]) != Path(weights["final_path"])
+    assert ".hf_pull_staging" in Path(weights_part["staged_path"]).parts
+
+    # A true staged partial for weights stays under the staging namespace and
+    # does not change classification of the weights.part final file.
+    staged_weights = store.staged_path_for("org/model", "weights")
+    staged_weights.parent.mkdir(parents=True, exist_ok=True)
+    staged_weights.write_bytes(b"partial")
+
+    weights_again = store.inspect_file("org/model", "weights")
+    weights_part_again = store.inspect_file("org/model", "weights.part")
+    assert weights_again["incomplete"] is True
+    assert weights_again["size"] == len(b"partial")
+    assert Path(weights_again["staged_path"]) == staged_weights
+    assert weights_part_again["present"] is True
+    assert weights_part_again["incomplete"] is False
+    assert weights_part_again["size"] == 50
+    assert Path(weights_part_again["final_path"]) != staged_weights
 
 
 def test_inspect_rejects_traversal(tmp_path: Path) -> None:
@@ -163,6 +222,10 @@ def test_inspect_rejects_traversal(tmp_path: Path) -> None:
         store.inspect_file("org/model", "..")
     with pytest.raises(PathEscapeError):
         store.inspect_file("org/model", "/etc/passwd")
+    with pytest.raises(PathEscapeError):
+        store.inspect_file("org/model", ".hf_pull_staging/weights")
+    with pytest.raises(PathEscapeError):
+        store.staged_path_for("org/model", ".hf_pull_staging/weights")
 
 
 def test_inspect_rejects_symlink_escape(tmp_path: Path) -> None:
