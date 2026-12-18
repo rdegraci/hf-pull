@@ -24,7 +24,10 @@ def test_infrastructure_stubs_raise():
     from hf_pull.infrastructure.download_store import DownloadStore
     from hf_pull.infrastructure.hub_client import HubClient
     from hf_pull.infrastructure.http_transfer import HttpTransfer
-    from hf_pull.infrastructure.large_file_transfer import LargeFileTransfer
+    from hf_pull.infrastructure.large_file_transfer import (
+        CurlUnavailableError,
+        LargeFileTransfer,
+    )
 
     with pytest.raises(NotImplementedError):
         HubClient().list_files("org/model")
@@ -36,8 +39,9 @@ def test_infrastructure_stubs_raise():
             remote_path="a.bin",
             destination=Path("/tmp/a.bin"),
         )
-    with pytest.raises(NotImplementedError):
-        LargeFileTransfer().transfer(
+    # LargeFileTransfer curl-range path is implemented; missing curl is a hard error.
+    with pytest.raises(CurlUnavailableError):
+        LargeFileTransfer(curl_path="/nonexistent/curl-binary").transfer(
             url="https://example.invalid/a.bin",
             destination=Path("/tmp/a.bin"),
         )
