@@ -154,8 +154,77 @@ def test_uninstall_bootouts_and_removes_plist(darwin_agent):
     ctx["plist"].write_bytes(b"placeholder")
     daemon.uninstall()
     assert ["bootout", f"{ctx['domain']}/{daemon.LABEL}"] in ctx["calls"]
+    assert not ctx["plist"].exists()
+
+
+def test_uninstall_falls_back_to_unload_then_removes_plist(darwin_agent, monkeypatch):
+    ctx = darwin_agent
+    ctx["plist"].parent.mkdir(parents=True, exist_ok=True)
+    ctx["plist"].write_bytes(b"placeholder")
+    target = f"{ctx['domain']}/{daemon.LABEL}"
+
+    def fake_launchctl(args: list[str]):
+        ctx["calls"].append(list(args))
+        if args[0] == "bootout":
+            return _fail_result("Boot-out failed: 5: Input/output error")
+        return _ok_result()
+
+    monkeypatch.setattr(daemon, "_launchctl", fake_launchctl)
+    daemon.uninstall()
+    assert ["bootout", target] in ctx["calls"]
     assert ["unload", "-w", str(ctx["plist"])] in ctx["calls"]
     assert not ctx["plist"].exists()
+
+
+def test_uninstall_removes_plist_when_job_confirmed_absent(darwin_agent, monkeypatch):
+    ctx = darwin_agent
+    ctx["plist"].parent.mkdir(parents=True, exist_ok=True)
+    ctx["plist"].write_bytes(b"placeholder")
+    target = f"{ctx['domain']}/{daemon.LABEL}"
+
+    def fake_launchctl(args: list[str]):
+        ctx["calls"].append(list(args))
+        if args[0] == "bootout":
+            return _fail_result("No such process")
+        if args[0] == "unload":
+            return _fail_result("Could not find specified service")
+        if args[0] == "print":
+            return _fail_result("Could not find service")
+        return _ok_result()
+
+    monkeypatch.setattr(daemon, "_launchctl", fake_launchctl)
+    daemon.uninstall()
+    assert ["print", target] in ctx["calls"]
+    assert not ctx["plist"].exists()
+
+
+def test_uninstall_retains_plist_when_job_still_loaded(darwin_agent, monkeypatch):
+    """Regression: bootout+unload fail while job remains loaded.
+
+    Must not delete the plist; KeepAlive can keep the daemon running.
+    """
+    ctx = darwin_agent
+    ctx["plist"].parent.mkdir(parents=True, exist_ok=True)
+    ctx["plist"].write_bytes(b"placeholder")
+    target = f"{ctx['domain']}/{daemon.LABEL}"
+
+    def fake_launchctl(args: list[str]):
+        ctx["calls"].append(list(args))
+        if args[0] == "bootout":
+            return _fail_result("Boot-out failed: 5: Input/output error")
+        if args[0] == "unload":
+            return _fail_result("Unload failed: 5: Input/output error")
+        if args[0] == "print":
+            return _ok_result(stdout="state = running\n")
+        return _ok_result()
+
+    monkeypatch.setattr(daemon, "_launchctl", fake_launchctl)
+    with pytest.raises(RuntimeError, match="Boot-out failed|launchctl uninstall failed"):
+        daemon.uninstall()
+    assert ["bootout", target] in ctx["calls"]
+    assert ["unload", "-w", str(ctx["plist"])] in ctx["calls"]
+    assert ["print", target] in ctx["calls"]
+    assert ctx["plist"].exists()
 
 
 def test_start_kickstarts_gui_target(darwin_agent):
@@ -213,6 +282,54 @@ def test_stop_falls_back_to_unload(darwin_agent, monkeypatch):
     monkeypatch.setattr(daemon, "_launchctl", fake_launchctl)
     daemon.stop()
     assert ["unload", "-w", str(ctx["plist"])] in ctx["calls"]
+
+
+def test_stop_fails_when_only_sigterm_would_succeed(darwin_agent, monkeypatch):
+    """Regression: bootout+unload fail; SIGTERM alone must not count as stop.
+
+    KeepAlive can relaunch a still-loaded job after a successful signal.
+    """
+    ctx = darwin_agent
+    target = f"{ctx['domain']}/{daemon.LABEL}"
+
+    def fake_launchctl(args: list[str]):
+        ctx["calls"].append(list(args))
+        if args[0] == "bootout":
+            return _fail_result("Boot-out failed: 5: Input/output error")
+        if args[0] == "unload":
+            return _fail_result("Unload failed: 5: Input/output error")
+        if args[0] == "kill":
+            # Old buggy path treated this as success while the job stayed loaded.
+            return _ok_result()
+        if args[0] == "print":
+            return _ok_result(stdout="state = running\n")
+        return _ok_result()
+
+    monkeypatch.setattr(daemon, "_launchctl", fake_launchctl)
+    with pytest.raises(RuntimeError, match="Boot-out failed|launchctl stop failed"):
+        daemon.stop()
+    assert ["bootout", target] in ctx["calls"]
+    assert ["unload", "-w", str(ctx["plist"])] in ctx["calls"]
+    assert ["kill", "SIGTERM", target] not in ctx["calls"]
+
+
+def test_stop_succeeds_when_job_confirmed_absent(darwin_agent, monkeypatch):
+    ctx = darwin_agent
+    target = f"{ctx['domain']}/{daemon.LABEL}"
+
+    def fake_launchctl(args: list[str]):
+        ctx["calls"].append(list(args))
+        if args[0] == "bootout":
+            return _fail_result("No such process")
+        if args[0] == "unload":
+            return _fail_result("Could not find specified service")
+        if args[0] == "print":
+            return _fail_result("Could not find service")
+        return _ok_result()
+
+    monkeypatch.setattr(daemon, "_launchctl", fake_launchctl)
+    daemon.stop()
+    assert ["print", target] in ctx["calls"]
 
 
 def test_restart_kickstarts_without_stop_start(darwin_agent):

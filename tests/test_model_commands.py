@@ -254,9 +254,131 @@ def test_update_missing_model_raises(tmp_path: Path) -> None:
         )
 
 
+def test_update_rejects_model_deleted_before_claim(tmp_path: Path) -> None:
+    """Update must re-check membership under its claim after Delete finishes.
+
+    If membership were checked before claim acquisition, Delete could remove
+    the model between those steps and Update would still inventory/download.
+    """
+    store = DownloadStore(tmp_path / "downloads")
+    inner_claims = TransferClaims()
+    create_model(
+        "org/stale",
+        store=store,
+        run_download=lambda *a, **k: None,
+        claims=inner_claims,
+        background=False,
+    )
+
+    about_to_claim = threading.Event()
+    delete_done = threading.Event()
+    inventory_calls: list[str] = []
+    download_calls: list[str] = []
+    update_errors: list[BaseException] = []
+    update_finished = threading.Event()
+
+    class _ClaimGate:
+        """Pause Update in try_claim_download until Delete has completed."""
+
+        def try_claim_download(self, repo_id: str) -> None:
+            about_to_claim.set()
+            assert delete_done.wait(timeout=2.0)
+            inner_claims.try_claim_download(repo_id)
+
+        def release(self, repo_id: str) -> None:
+            inner_claims.release(repo_id)
+
+        def is_busy(self, repo_id: str) -> bool:
+            return inner_claims.is_busy(repo_id)
+
+    def inventory_fn(repo_id: str, **kwargs: Any) -> list[Any]:
+        del kwargs
+        inventory_calls.append(repo_id)
+        return []
+
+    def run_download(repo_id: str, **kwargs: Any) -> None:
+        del kwargs
+        download_calls.append(repo_id)
+
+    def do_update() -> None:
+        try:
+            update_model(
+                "org/stale",
+                store=store,
+                inventory=inventory_fn,
+                run_download=run_download,
+                claims=_ClaimGate(),  # type: ignore[arg-type]
+                background=False,
+            )
+        except BaseException as exc:  # noqa: BLE001 — collect for assertion
+            update_errors.append(exc)
+        finally:
+            update_finished.set()
+
+    thread = threading.Thread(target=do_update, daemon=True)
+    thread.start()
+    _wait_until(about_to_claim.is_set)
+
+    delete_model(
+        "org/stale",
+        store=store,
+        claims=inner_claims,
+        confirmed=True,
+    )
+    assert not store.has_model("org/stale")
+    delete_done.set()
+
+    _wait_until(update_finished.is_set)
+    thread.join(timeout=2.0)
+
+    assert len(update_errors) == 1
+    assert isinstance(update_errors[0], ModelNotFoundError)
+    assert inventory_calls == []
+    assert download_calls == []
+    assert not inner_claims.is_busy("org/stale")
+
+
 def test_create_requires_store() -> None:
     with pytest.raises(TypeError):
         create_model("org/model")  # type: ignore[call-arg]
+
+
+def test_create_rejected_by_delete_claim_writes_nothing(tmp_path: Path) -> None:
+    """Create must claim before ensure_model so a held delete claim leaves no row.
+
+    If ensure_model ran first, Create could re-register a row and folder while
+    Delete still held the exclusive claim and was about to remove the folder.
+    """
+    store = DownloadStore(tmp_path / "downloads")
+    claims = TransferClaims()
+    create_model(
+        "org/race-create",
+        store=store,
+        run_download=lambda *a, **k: None,
+        claims=claims,
+        background=False,
+    )
+
+    # Simulate Delete holding its claim after removing the library row but
+    # before (or without) removing the folder — Create must not re-register.
+    store.remove_model("org/race-create")
+    assert not store.has_model("org/race-create")
+    claims.try_claim_delete("org/race-create")
+
+    with pytest.raises(DeleteInProgressError):
+        create_model(
+            "org/race-create",
+            store=store,
+            run_download=lambda *a, **k: None,
+            claims=claims,
+            background=False,
+        )
+
+    assert not store.has_model("org/race-create")
+    assert not store.model_dir("org/race-create").exists()
+    assert claims.claim_kind("org/race-create") is not None
+    claims.release("org/race-create")
+
 
 
 class _RemoveGateStore:

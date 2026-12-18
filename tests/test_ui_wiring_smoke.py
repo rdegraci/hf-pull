@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -238,3 +242,71 @@ def test_update_fetches_only_gaps_via_application_contract(
     )
     assert [item.file.path for item in result["queue"]] == ["gap.bin"]
     assert all(item.status is not FileStatus.COMPLETE for item in result["queue"])
+
+
+def test_status_completes_while_update_blocked_in_inventory(
+    store: DownloadStore,
+    claims: TransferClaims,
+) -> None:
+    """Update inventory must not stall concurrent StatusPoller requests.
+
+    Holds the Update command inside inventory on a worker thread and asserts
+    ``GET /api/status`` still returns while that hold is active. Sync route
+    handlers (thread-pooled) are required; an async handler that called
+    inventory inline would block the event loop and fail this check.
+    """
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_inventory(repo_id: str, **kwargs: Any) -> list[RepoFile]:
+        del kwargs
+        entered.set()
+        if not release.wait(timeout=15.0):
+            raise TimeoutError(f"inventory hold never released for {repo_id!r}")
+        return [RepoFile(path="shard.bin", expected_size=50)]
+
+    def _noop_download(repo_id: str, **kwargs: Any) -> None:
+        del repo_id, kwargs
+
+    store.ensure_model("org/block")
+    app = create_app(
+        store=store,
+        claims=claims,
+        run_download=_noop_download,
+        inventory=blocking_inventory,
+        background=True,
+    )
+
+    async def _exercise() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+        ) as client:
+            update_task = asyncio.create_task(
+                client.post(
+                    "/models/org/block",
+                    data={"action": "update"},
+                    follow_redirects=False,
+                )
+            )
+            assert await asyncio.to_thread(entered.wait, 5.0), (
+                "update never entered inventory"
+            )
+
+            t0 = time.monotonic()
+            status_response = await asyncio.wait_for(
+                client.get("/api/status"),
+                timeout=2.0,
+            )
+            elapsed = time.monotonic() - t0
+
+            release.set()
+            update_response = await asyncio.wait_for(update_task, timeout=15.0)
+
+            assert status_response.status_code == 200
+            assert elapsed < 2.0
+            assert update_response.status_code == 303
+            assert update_response.headers["location"] == "/models/org/block"
+
+    asyncio.run(_exercise())

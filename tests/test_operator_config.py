@@ -51,6 +51,33 @@ def test_seed_does_not_overwrite_existing_files(tmp_path, monkeypatch):
     )
 
 
+def test_seed_preserves_file_created_between_check_and_publish(
+    tmp_path, monkeypatch
+):
+    """Live bytes must survive if the file appears after exists() and before write."""
+    from hf_pull.paths import _copy_if_missing
+
+    app = _point_app_dir(monkeypatch, tmp_path / "app")
+    app.mkdir(parents=True, exist_ok=True)
+    destination = app / ".env"
+    live_bytes = b"HF_TOKEN=created-during-race\n"
+    real_exists = Path.exists
+    planted = {"done": False}
+
+    def exists_then_plant(self: Path) -> bool:
+        if self == destination and not planted["done"]:
+            planted["done"] = True
+            destination.write_bytes(live_bytes)
+            return False
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", exists_then_plant)
+    _copy_if_missing("dot_env.example", destination)
+
+    assert destination.read_bytes() == live_bytes
+    assert destination.read_bytes() != packaged_example_bytes("dot_env.example")
+
+
 def test_load_defaults_and_empty_dest_dir(tmp_path, monkeypatch):
     app = _point_app_dir(monkeypatch, tmp_path / "app")
     monkeypatch.delenv("HF_TOKEN", raising=False)
@@ -143,6 +170,8 @@ def test_printable_config_omits_token(tmp_path, monkeypatch):
         ({"download": {"size_threshold_bytes": 0}}, "size_threshold_bytes"),
         ({"download": {"hang_timeout_seconds": 0}}, "hang_timeout_seconds"),
         ({"download": {"hang_timeout_seconds": -5}}, "hang_timeout_seconds"),
+        ({"download": {"hang_timeout_seconds": float("nan")}}, "hang_timeout_seconds"),
+        ({"download": {"hang_timeout_seconds": float("inf")}}, "hang_timeout_seconds"),
         ({"download": {"hash_verify": "maybe"}}, "hash_verify"),
         ({"download": "not-a-map"}, "download"),
     ],

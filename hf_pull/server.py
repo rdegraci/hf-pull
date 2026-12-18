@@ -123,8 +123,12 @@ def create_app(
             kwargs["reconcile"] = reconcile
         return kwargs
 
+    # Sync handlers: Application inventory/reconcile/store work is blocking.
+    # FastAPI runs ``def`` routes in a thread pool so Hub/disk work cannot stall
+    # the Uvicorn event loop (StatusPoller, pages, assets on the same worker).
+
     @app.get("/", response_class=HTMLResponse)
-    async def model_list_page(request: Request) -> HTMLResponse:
+    def model_list_page(request: Request) -> HTMLResponse:
         models = app_list_models(store=_store(), claims=_claims())
         return templates.TemplateResponse(
             request,
@@ -133,7 +137,7 @@ def create_app(
         )
 
     @app.get("/models/{repo_id:path}", response_class=HTMLResponse)
-    async def model_detail_page(request: Request, repo_id: str) -> HTMLResponse:
+    def model_detail_page(request: Request, repo_id: str) -> HTMLResponse:
         try:
             detail = app_get_model_detail(
                 repo_id,
@@ -158,7 +162,7 @@ def create_app(
         )
 
     @app.post("/models")
-    async def create_model_form(
+    def create_model_form(
         request: Request,
         repo_id: str = Form(...),
     ) -> Response:
@@ -182,7 +186,7 @@ def create_app(
         )
 
     @app.post("/models/{repo_id:path}")
-    async def model_action_form(
+    def model_action_form(
         request: Request,
         repo_id: str,
         action: str = Form(...),
@@ -255,7 +259,7 @@ def create_app(
         )
 
     @app.get("/api/status")
-    async def api_status(repo_id: str | None = None) -> JSONResponse:
+    def api_status(repo_id: str | None = None) -> JSONResponse:
         library = _store()
         claim_box = _claims()
         models = app_list_models(store=library, claims=claim_box)
@@ -298,7 +302,7 @@ def create_app(
 
     # Destructive / state-changing verbs must not be reachable via GET.
     @app.get("/models")
-    async def models_get_rejected() -> None:
+    def models_get_rejected() -> None:
         raise HTTPException(
             status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
             detail="Use POST to create a model",

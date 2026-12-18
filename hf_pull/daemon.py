@@ -114,10 +114,24 @@ def install() -> str:
 
 
 def uninstall() -> None:
+    """Remove the LaunchAgent job, then delete the saved plist.
+
+    Only unlink the plist after bootout/unload succeeds or the GUI job is
+    confirmed absent. If removal fails and the job is still loaded, report
+    the launchctl error and retain the plist so KeepAlive cannot outlive
+    the install record.
+    """
     require_macos()
     plist = default_plist_path()
-    _launchctl(["bootout", f"{_domain()}/{LABEL}"])
-    _launchctl(["unload", "-w", str(plist)])
+    target = f"{_domain()}/{LABEL}"
+    result = _launchctl(["bootout", target])
+    if result.returncode != 0:
+        unloaded = _launchctl(["unload", "-w", str(plist)])
+        if unloaded.returncode != 0 and _job_is_loaded(target):
+            raise RuntimeError(
+                (result.stderr or unloaded.stderr or "").strip()
+                or "launchctl uninstall failed"
+            )
     if plist.exists():
         plist.unlink()
 
@@ -150,8 +164,18 @@ def start() -> None:
             )
 
 
+def _job_is_loaded(target: str) -> bool:
+    """True when launchctl can print the gui-domain job (still loaded)."""
+    printed = _launchctl(["print", target])
+    return printed.returncode == 0
+
+
 def stop() -> None:
-    """Unload the LaunchAgent so KeepAlive cannot immediately respawn it."""
+    """Unload the LaunchAgent so KeepAlive cannot immediately respawn it.
+
+    Success means bootout/unload worked, or the job is confirmed absent.
+    Signaling alone is not enough: KeepAlive can relaunch a still-loaded job.
+    """
     require_macos()
     target = f"{_domain()}/{LABEL}"
     result = _launchctl(["bootout", target])
@@ -159,14 +183,16 @@ def stop() -> None:
         return
     plist = default_plist_path()
     unloaded = _launchctl(["unload", "-w", str(plist)])
-    if unloaded.returncode != 0:
-        # Last resort: signal the process (KeepAlive may bring it back).
-        killed = _launchctl(["kill", "SIGTERM", target])
-        if killed.returncode != 0:
-            raise RuntimeError(
-                (result.stderr or unloaded.stderr or killed.stderr or "").strip()
-                or "launchctl stop failed"
-            )
+    if unloaded.returncode == 0:
+        return
+    # Both unload attempts failed. SIGTERM would not unload the job; KeepAlive
+    # can respawn it. Only succeed if the job is already gone.
+    if not _job_is_loaded(target):
+        return
+    raise RuntimeError(
+        (result.stderr or unloaded.stderr or "").strip()
+        or "launchctl stop failed"
+    )
 
 
 def restart() -> None:

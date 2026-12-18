@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from hf_pull.application.verify_file import verify_file
 from hf_pull.domain.verification import Verification
 
@@ -85,6 +87,57 @@ def test_skips_digest_when_not_provided_even_if_hash_verify(tmp_path: Path) -> N
     )
 
 
+def test_rejects_empty_string_digest_when_hash_verify_enabled(
+    tmp_path: Path,
+) -> None:
+    """digest=None skips hash check; digest='' is present but invalid → fail.
+
+    With hash_verify off, both values are ignored and size match still passes.
+    """
+    data = b"empty-digest-guard"
+    path = tmp_path / "empty-str-digest.bin"
+    path.write_bytes(data)
+    size = len(data)
+
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=size, digest=None
+        )
+        is True
+    )
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=size, digest=""
+        )
+        is False
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=size,
+            digest="",
+            hash_verify=True,
+        )
+        is False
+    )
+
+    assert (
+        Verification(hash_verify=False).verify(
+            path, expected_size=size, digest=""
+        )
+        is True
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=size,
+            digest="",
+            hash_verify=False,
+        )
+        is True
+    )
+
+
 def test_accepts_matching_digest_when_enabled(tmp_path: Path) -> None:
     data = b"digest-ok-payload"
     path = tmp_path / "digest-ok.bin"
@@ -154,6 +207,127 @@ def test_rejects_unsupported_algorithm_when_hash_verify_enabled(
     assert (
         Verification(hash_verify=True).verify(
             path, expected_size=1, digest="notahash:deadbeef"
+        )
+        is False
+    )
+
+
+def test_rejects_shake_digest_without_raising(tmp_path: Path) -> None:
+    """SHAKE is accepted by hashlib.new but needs hexdigest(length).
+
+    With hash verify on and a size-matching file, an unsupported SHAKE
+    digest must return False — not raise TypeError.
+    """
+    data = b"shake-payload"
+    path = tmp_path / "shake.bin"
+    path.write_bytes(data)
+    # Plausible Hub-style digest; verifier does not support variable-length XOFs.
+    digest = "shake_128:" + ("ab" * 16)
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=len(data), digest=digest
+        )
+        is False
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=len(data),
+            digest=digest,
+            hash_verify=True,
+        )
+        is False
+    )
+
+
+def test_rejects_digest_io_error_without_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Size can match, then digest open/read fails — return False, do not raise.
+
+    Mimics the file disappearing (or becoming unreadable) after the size
+    check succeeds: open raises OSError during the digest stream.
+    """
+    data = b"digest-io-fail"
+    path = tmp_path / "io-fail.bin"
+    path.write_bytes(data)
+    digest = _sha256_digest(data)
+    target = path.resolve()
+    real_open = Path.open
+
+    def open_raising_oserror(
+        self: Path, *args: object, **kwargs: object
+    ) -> object:
+        if self.resolve() == target:
+            raise OSError("simulated digest read failure")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_raising_oserror)
+
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=len(data), digest=digest
+        )
+        is False
+    )
+    assert (
+        verify_file(
+            path=path,
+            expected_size=len(data),
+            digest=digest,
+            hash_verify=True,
+        )
+        is False
+    )
+
+
+def test_rejects_when_file_swapped_between_size_and_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Size and digest must come from one stream — mid-verify swap fails.
+
+    A correctly sized original can pass a separate size check, then a
+    differently sized replacement with the expected digest can pass a
+    later hash read. Require both checks from the same open so that
+    swap is rejected (neither version meets both requirements).
+    """
+    original = b"correct-size-wrong-hash!!"  # length used as expected_size
+    replacement = b"digest-match-but-different-len"
+    assert len(original) != len(replacement)
+
+    path = tmp_path / "swap.bin"
+    path.write_bytes(original)
+    digest = _sha256_digest(replacement)
+    expected_size = len(original)
+    target = path.resolve()
+    real_open = Path.open
+
+    def open_after_swap(self: Path, *args: object, **kwargs: object) -> object:
+        mode = args[0] if args else kwargs.get("mode", "r")
+        # Only swap on the digest read open — not on our own rewrite.
+        if self.resolve() == target and mode == "rb":
+            # Replace after any prior size/stat check would have seen original.
+            with real_open(path, "wb") as out:
+                out.write(replacement)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_swap)
+
+    assert (
+        Verification(hash_verify=True).verify(
+            path, expected_size=expected_size, digest=digest
+        )
+        is False
+    )
+    # Reset to original so verify_file sees the same swap-on-open race.
+    with real_open(path, "wb") as out:
+        out.write(original)
+    assert (
+        verify_file(
+            path=path,
+            expected_size=expected_size,
+            digest=digest,
+            hash_verify=True,
         )
         is False
     )

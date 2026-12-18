@@ -63,12 +63,20 @@ def _entry_size(entry: Any, path: str) -> int:
         raise InventoryError(
             f"Hub inventory missing size for {path!r}; refusing to omit file"
         )
-    try:
-        value = int(size)
-    except (TypeError, ValueError) as exc:
+    # bool is a subclass of int; float would be truncated by int() — reject both.
+    if isinstance(size, bool) or isinstance(size, float):
         raise InventoryError(
             f"Hub inventory has non-integer size for {path!r}"
-        ) from exc
+        )
+    if isinstance(size, int):
+        value = size
+    else:
+        try:
+            value = int(size)
+        except (TypeError, ValueError) as exc:
+            raise InventoryError(
+                f"Hub inventory has non-integer size for {path!r}"
+            ) from exc
     if value < 0:
         raise InventoryError(f"Hub inventory has negative size for {path!r}")
     return value
@@ -93,7 +101,9 @@ def _entry_digest(entry: Any) -> str | None:
     if not sha256:
         return None
     text = str(sha256).strip().lower()
-    if not text or any(c not in "0123456789abcdef" for c in text):
+    # SHA-256 is exactly 64 hex chars; truncated/padded values must be absent
+    # so verification does not fail against a correctly downloaded file.
+    if len(text) != 64 or any(c not in "0123456789abcdef" for c in text):
         return None
     return f"sha256:{text}"
 

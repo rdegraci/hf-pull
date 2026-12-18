@@ -13,6 +13,7 @@ from hf_pull.application.build_work_queue import (
     build_work_queue as default_build_work_queue,
 )
 from hf_pull.application.select_transfer_path import (
+    select_path_kwargs,
     select_transfer_path as default_select_transfer_path,
 )
 from hf_pull.application.transfer_claims import ModelBusyError
@@ -20,6 +21,7 @@ from hf_pull.application.transfer_one_file import (
     transfer_one_file as default_transfer_one_file,
 )
 from hf_pull.application.verify_file import verify_file as default_verify_file
+from hf_pull.domain.model_repo import FileOutcome
 from hf_pull.domain.work_item import WorkItem
 from hf_pull.paths import DEFAULT_MAX_RETRIES
 
@@ -72,7 +74,11 @@ class VerificationFailedError(RuntimeError):
 
 @dataclass
 class FileAttemptState:
-    """Persisted per-file transfer bookkeeping for UI and logs."""
+    """Durable per-file transfer bookkeeping for UI and logs.
+
+    Written to the model library record independently of live run claims so a
+    process restart can reload path choice, progress, retries, and outcome.
+    """
 
     relative_path: str
     expected_size: int
@@ -86,11 +92,11 @@ class FileAttemptState:
 
 @dataclass
 class ModelDownloadState:
-    """In-process download state for one model.
+    """Download state for one model.
 
     ``active`` is live activity only — never restored after a process restart.
-    Per-file records persist for the process lifetime so detail views can show
-    path choice, progress, retries, and outcome after the run ends.
+    Per-file records are durable (via the download store) so detail views can
+    show path choice, progress, retries, and outcome after a restart.
     """
 
     repo_id: str
@@ -99,13 +105,24 @@ class ModelDownloadState:
     files: dict[str, FileAttemptState] = field(default_factory=dict)
 
 
-def get_download_state(repo_id: str) -> ModelDownloadState | None:
-    """Return the in-process download state for ``repo_id``, if any."""
+def get_download_state(
+    repo_id: str, *, store: Any = None
+) -> ModelDownloadState | None:
+    """Return download state for ``repo_id``.
+
+    Prefers the in-process registry. When missing and ``store`` is provided,
+    reloads durable per-file bookkeeping without restoring live activity.
+    """
+    normalized = str(repo_id).strip()
+    if not normalized:
+        return None
     with _state_lock:
-        state = _download_states.get(repo_id)
-        if state is None:
-            return None
-        return _copy_state(state)
+        state = _download_states.get(normalized)
+        if state is not None:
+            return _copy_state(state)
+    if store is not None:
+        return load_download_state(normalized, store)
+    return None
 
 
 def is_download_active(repo_id: str) -> bool:
@@ -116,10 +133,99 @@ def is_download_active(repo_id: str) -> bool:
 
 
 def reset_download_states() -> None:
-    """Drop all in-process download state (tests / simulate process restart)."""
+    """Drop all in-process download state (tests / simulate process restart).
+
+    Durable per-file bookkeeping on disk is left untouched.
+    """
     with _state_lock:
         _run_claims.clear()
         _download_states.clear()
+
+
+def load_download_state(repo_id: str, store: Any) -> ModelDownloadState | None:
+    """Reload durable per-file bookkeeping for ``repo_id`` from ``store``.
+
+    Live claims are never restored: the returned state always has
+    ``active=False``. Returns ``None`` when the library has no row or no
+    recorded file outcomes.
+    """
+    normalized = str(repo_id).strip()
+    if not normalized:
+        raise ValueError("repo_id must be a non-empty string")
+    if store is None:
+        raise TypeError("store is required")
+
+    try:
+        repo = store.get_model(normalized)
+    except KeyError:
+        return None
+
+    files: dict[str, FileAttemptState] = {}
+    for path, outcome in repo.file_outcomes.items():
+        files[path] = _attempt_from_outcome(outcome)
+
+    if not files:
+        return None
+
+    # Infer the last blocking file from a failed outcome when present.
+    blocking_file: str | None = None
+    for path, record in files.items():
+        if record.outcome == "failed":
+            blocking_file = path
+            break
+
+    state = ModelDownloadState(
+        repo_id=normalized,
+        active=False,
+        blocking_file=blocking_file,
+        files=files,
+    )
+    with _state_lock:
+        existing = _download_states.get(normalized)
+        if existing is not None and existing.active:
+            # A live runner owns activity; merge durable records underneath.
+            for path, record in files.items():
+                if path not in existing.files:
+                    existing.files[path] = record
+            return _copy_state(existing)
+        _download_states[normalized] = state
+        return _copy_state(state)
+
+
+def _attempt_from_outcome(outcome: FileOutcome) -> FileAttemptState:
+    return FileAttemptState(
+        relative_path=outcome.path,
+        expected_size=int(outcome.expected_size),
+        transfer_path=outcome.transfer_path,
+        progress_bytes=int(outcome.progress_bytes),
+        retry_count=int(outcome.retry_count),
+        outcome=outcome.outcome,
+        error=outcome.error,
+    )
+
+
+def _outcome_from_attempt(record: FileAttemptState) -> FileOutcome:
+    return FileOutcome(
+        path=record.relative_path,
+        outcome=record.outcome,
+        expected_size=int(record.expected_size),
+        progress_bytes=int(record.progress_bytes),
+        transfer_path=record.transfer_path,
+        retry_count=int(record.retry_count),
+        error=record.error,
+    )
+
+
+def _persist_file_record(store: Any, repo_id: str, record: FileAttemptState) -> None:
+    """Write one file attempt record to the durable model library."""
+    update = getattr(store, "update_file_outcome", None)
+    if not callable(update):
+        return
+    try:
+        update(repo_id, _outcome_from_attempt(record))
+    except KeyError:
+        # No library row yet — keep in-process bookkeeping only.
+        return
 
 
 def _copy_state(state: ModelDownloadState) -> ModelDownloadState:
@@ -160,7 +266,7 @@ def _claim_run(repo_id: str) -> None:
 
 
 def _release_run(repo_id: str) -> None:
-    """Clear live activity; keep per-file records for the process lifetime."""
+    """Clear live activity; durable per-file records remain on disk."""
     with _state_lock:
         _run_claims.discard(repo_id)
         state = _download_states.get(repo_id)
@@ -168,13 +274,17 @@ def _release_run(repo_id: str) -> None:
             state.active = False
 
 
-def _update_file_record(repo_id: str, record: FileAttemptState) -> None:
+def _update_file_record(
+    repo_id: str, record: FileAttemptState, *, store: Any = None
+) -> None:
     with _state_lock:
         state = _download_states.get(repo_id)
         if state is None:
             state = ModelDownloadState(repo_id=repo_id)
             _download_states[repo_id] = state
         state.files[record.relative_path] = record
+    if store is not None:
+        _persist_file_record(store, repo_id, record)
 
 
 def _set_blocking_file(repo_id: str, relative_path: str | None) -> None:
@@ -245,7 +355,8 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
     before it is published as the final library file. On retry exhaustion the
     blocking file is surfaced and smaller queued files are not started. Live
     activity is cleared when the run exits and is never restored after a
-    process restart.
+    process restart. Per-file path choice, progress, retries, and outcome are
+    written to the download store so they survive a restart.
     """
     store = kwargs.pop("store", None)
     if store is None:
@@ -295,6 +406,7 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
                 repo_id=normalized,
                 item=item,
                 model_dir=model_dir,
+                store=store,
                 max_retries=max_retries,
                 backoff_seconds=backoff_seconds,
                 hash_verify=hash_verify,
@@ -309,7 +421,7 @@ def run_model_download(repo_id: str, **kwargs: Any) -> ModelDownloadState:
         # Live activity must be cleared before callers observe the final state.
         _release_run(normalized)
 
-    return get_download_state(normalized) or ModelDownloadState(
+    return get_download_state(normalized, store=store) or ModelDownloadState(
         repo_id=normalized, active=False
     )
 
@@ -319,6 +431,7 @@ def _process_work_item(
     repo_id: str,
     item: WorkItem,
     model_dir: Path,
+    store: Any,
     max_retries: int,
     backoff_seconds: float,
     hash_verify: bool,
@@ -341,11 +454,11 @@ def _process_work_item(
         digest=digest,
         progress_bytes=item.local_size,
     )
-    _update_file_record(repo_id, record)
+    _update_file_record(repo_id, record, store=store)
 
-    transfer_path = select_path(expected_size, **kwargs)
+    transfer_path = select_path(expected_size, **select_path_kwargs(kwargs))
     record.transfer_path = transfer_path
-    _update_file_record(repo_id, record)
+    _update_file_record(repo_id, record, store=store)
     _logger.info(
         "transfer path selected repo=%s file=%s path=%s expected_size=%s",
         repo_id,
@@ -359,7 +472,7 @@ def _process_work_item(
 
     for attempt_index in range(max_attempts):
         record.retry_count = attempt_index
-        _update_file_record(repo_id, record)
+        _update_file_record(repo_id, record, store=store)
         try:
             transfer(
                 repo_id=repo_id,
@@ -371,7 +484,7 @@ def _process_work_item(
                 **kwargs,
             )
             record.progress_bytes = _progress_bytes(staged)
-            _update_file_record(repo_id, record)
+            _update_file_record(repo_id, record, store=store)
 
             ok = bool(
                 verify(
@@ -389,7 +502,7 @@ def _process_work_item(
                 record.progress_bytes = _progress_bytes(final_path)
             record.outcome = "complete"
             record.error = None
-            _update_file_record(repo_id, record)
+            _update_file_record(repo_id, record, store=store)
             _logger.info(
                 "file complete repo=%s file=%s path=%s retries=%s",
                 repo_id,
@@ -404,7 +517,7 @@ def _process_work_item(
                 record.progress_bytes, _progress_bytes(staged)
             )
             record.error = str(exc)
-            _update_file_record(repo_id, record)
+            _update_file_record(repo_id, record, store=store)
             _logger.warning(
                 "transfer attempt failed repo=%s file=%s path=%s "
                 "attempt=%s/%s error=%s",
@@ -420,7 +533,7 @@ def _process_work_item(
             sleep_fn(backoff_seconds)
 
     record.outcome = "failed"
-    _update_file_record(repo_id, record)
+    _update_file_record(repo_id, record, store=store)
     _set_blocking_file(repo_id, relative_path)
     raise RetryExhaustedError(
         repo_id,

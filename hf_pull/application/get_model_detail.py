@@ -20,6 +20,7 @@ from hf_pull.application.run_model_download import (
     is_download_active,
 )
 from hf_pull.application.select_transfer_path import (
+    select_path_kwargs,
     select_transfer_path as default_select_transfer_path,
 )
 from hf_pull.application.transfer_claims import (
@@ -78,7 +79,7 @@ def _file_rows_from_reconciled(
     select_path: Callable[..., str],
     kwargs: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    state = get_download_state(repo_id)
+    state = get_download_state(repo_id, store=store)
     records = {} if state is None else state.files
     files: list[dict[str, Any]] = []
     for item in reconciled:
@@ -88,7 +89,9 @@ def _file_rows_from_reconciled(
         transfer_path = None if record is None else record.transfer_path
         if transfer_path is None and item.status.needs_download:
             try:
-                transfer_path = select_path(expected, **kwargs)
+                transfer_path = select_path(
+                    expected, **select_path_kwargs(kwargs)
+                )
             except NotImplementedError:
                 transfer_path = _fallback_transfer_path(expected, kwargs)
         if transfer_path is None:
@@ -99,11 +102,9 @@ def _file_rows_from_reconciled(
         if record is not None:
             progress_bytes = int(record.progress_bytes)
             retry_count = int(record.retry_count)
-            outcome = record.outcome
         else:
             progress_bytes = int(item.local_size)
             retry_count = 0
-            outcome = "complete" if item.status is FileStatus.COMPLETE else None
             if item.status is FileStatus.COMPLETE:
                 progress_bytes = expected
 
@@ -112,11 +113,9 @@ def _file_rows_from_reconciled(
             info = store.inspect_file(repo_id, path)
             progress_bytes = int(info.get("size", 0) or 0)
 
+        # Classification always comes from live reconcile (Hub + disk).
+        # Runner attempt outcomes stay separate for progress/retries only.
         status_value = item.status.value
-        if outcome == "failed":
-            status_value = "incomplete"
-        elif outcome == "complete":
-            status_value = FileStatus.COMPLETE.value
 
         files.append(
             {
@@ -166,7 +165,7 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
 
     size_bytes = int(store.local_size(normalized))
     active = _model_is_active(normalized, claims=claims)
-    state = get_download_state(normalized)
+    state = get_download_state(normalized, store=store)
     return {
         "repo_id": normalized,
         "size_bytes": size_bytes,

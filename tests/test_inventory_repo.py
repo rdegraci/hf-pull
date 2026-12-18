@@ -93,6 +93,52 @@ def test_inventory_lfs_digest_metadata() -> None:
     assert by_path["config.json"].digest is None
 
 
+def test_inventory_truncated_lfs_digest_treated_as_absent() -> None:
+    """Truncated hex must not become a Verification digest (exact 64 required)."""
+    truncated = "d88b0d6a6ff9c3f8151f9d3228f57092"  # 32 hex chars, not 64
+    api = _api_with_tree(
+        [
+            _file(
+                "truncated.bin",
+                1000,
+                lfs=SimpleNamespace(size=1000, sha256=truncated),
+            ),
+            _file(
+                "oid-short.bin",
+                2000,
+                lfs={"oid": "abc123", "size": 2000},
+            ),
+        ],
+        sha="truncsha",
+    )
+    client = HubClient(api=api)
+
+    files = inventory_repo("org/trunc", client=client)
+    by_path = {f.path: f for f in files}
+
+    assert by_path["truncated.bin"].digest is None
+    assert by_path["oid-short.bin"].digest is None
+
+
+def test_inventory_oversized_lfs_digest_treated_as_absent() -> None:
+    """More than 64 hex characters is malformed; treat as no digest."""
+    oversized = "a" * 65
+    api = _api_with_tree(
+        [
+            _file(
+                "long.bin",
+                50,
+                lfs=SimpleNamespace(size=50, sha256=oversized),
+            ),
+        ],
+        sha="longsha",
+    )
+    client = HubClient(api=api)
+
+    files = inventory_repo("org/long", client=client)
+    assert files[0].digest is None
+
+
 def test_inventory_paginated_hub_tree() -> None:
     """list_repo_tree may yield across pages; inventory must keep every file."""
 
@@ -143,6 +189,61 @@ def test_none_size_is_inventory_error() -> None:
     client = HubClient(api=api)
 
     with pytest.raises(InventoryError, match="missing size"):
+        client.list_files("org/bad")
+
+
+def test_fractional_size_is_inventory_error_not_truncated() -> None:
+    """Fractional byte counts must not become int() truncations (1.5 → 1)."""
+    api = _api_with_tree(
+        [SimpleNamespace(path="frac.bin", size=1.5, lfs=None, type="file")]
+    )
+    client = HubClient(api=api)
+
+    with pytest.raises(InventoryError, match="non-integer size"):
+        inventory_repo("org/bad", client=client)
+
+
+def test_boolean_size_is_inventory_error() -> None:
+    """bool is a subclass of int; True/False must not become expected sizes 1/0."""
+    for bogus in (True, False):
+        api = _api_with_tree(
+            [
+                SimpleNamespace(
+                    path="bool.bin", size=bogus, lfs=None, type="file"
+                )
+            ]
+        )
+        client = HubClient(api=api)
+
+        with pytest.raises(InventoryError, match="non-integer size"):
+            inventory_repo("org/bad", client=client)
+
+
+def test_mapping_fractional_and_boolean_size_rejected() -> None:
+    """Dict tree entries follow the same strict integer-size rule."""
+    api = _api_with_tree(
+        [{"path": "m-frac.bin", "size": 2.9, "type": "file"}]
+    )
+    client = HubClient(api=api)
+    with pytest.raises(InventoryError, match="non-integer size"):
+        client.list_files("org/bad")
+
+    api = _api_with_tree(
+        [{"path": "m-bool.bin", "size": True, "type": "file"}]
+    )
+    client = HubClient(api=api)
+    with pytest.raises(InventoryError, match="non-integer size"):
+        client.list_files("org/bad")
+
+
+def test_whole_float_size_is_inventory_error() -> None:
+    """Even 1.0 must not be coerced; Hub sizes must be integer byte counts."""
+    api = _api_with_tree(
+        [SimpleNamespace(path="whole.bin", size=1.0, lfs=None, type="file")]
+    )
+    client = HubClient(api=api)
+
+    with pytest.raises(InventoryError, match="non-integer size"):
         client.list_files("org/bad")
 
 
