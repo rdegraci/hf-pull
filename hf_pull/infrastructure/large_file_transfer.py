@@ -37,18 +37,29 @@ Auth and redirects
   the initial Hub request via a temporary curl config file (never logged).
   Redirects use ``--location`` without ``--location-trusted``, so curl does
   not forward ``Authorization`` to a different CDN origin.
+
+Isolated worker
+  :meth:`LargeFileTransfer.start` runs one transfer in a separate Python
+  process (``python -m hf_pull.infrastructure.large_file_transfer``) in its
+  own process group, so the download runner can watch growth, terminate on a
+  hang or Cancel, and kill curl with it. The token reaches the worker only
+  through its environment, never its argument list.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import IO, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -56,11 +67,37 @@ logger = logging.getLogger(__name__)
 TRANSFER_PATH = "curl-range"
 
 _STAGED_SUFFIX = ".part"
+_CHUNK_INFIX = ".range-"
+_CHUNK_SUFFIX = ".chunk"
+_HEADER_INFIX = ".hdr-"
+_HEADER_SUFFIX = ".hdr"
 _WRITE_OUT = "%{http_code}"
 _CONTENT_RANGE_RE = re.compile(
     r"bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$",
     re.IGNORECASE,
 )
+
+
+def range_temp_paths(staged: Path) -> list[Path]:
+    """Return resume chunk and header temp files that belong to ``staged``."""
+    staged = Path(staged)
+    if not staged.parent.is_dir():
+        return []
+    patterns = (
+        f"{staged.name}{_CHUNK_INFIX}*{_CHUNK_SUFFIX}",
+        f"{staged.name}{_HEADER_INFIX}*{_HEADER_SUFFIX}",
+    )
+    found: list[Path] = []
+    for pattern in patterns:
+        found.extend(p for p in staged.parent.glob(pattern) if p.is_file())
+    return found
+
+
+def _size_or_zero(path: Path) -> int:
+    try:
+        return int(path.stat().st_size) if path.is_file() else 0
+    except OSError:
+        return 0
 
 
 class LargeFileTransferError(Exception):
@@ -127,6 +164,10 @@ class LargeFileTransfer:
         dest = Path(destination)
         staged = self.staged_path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        # A terminated attempt can leave its range chunk behind; it may be
+        # tens of GB, so drop it before starting another.
+        for leftover in range_temp_paths(staged):
+            self._unlink_if_exists(leftover)
 
         auth_token = token if token is not None else self._token
         if auth_token is None:
@@ -233,8 +274,8 @@ class LargeFileTransfer:
         Anything else → error; staged left unchanged.
         """
         with tempfile.NamedTemporaryFile(
-            prefix="hf-pull-range-",
-            suffix=".chunk",
+            prefix=f"{staged.name}{_CHUNK_INFIX}",
+            suffix=_CHUNK_SUFFIX,
             dir=str(staged.parent),
             delete=False,
         ) as tmp:
@@ -243,8 +284,8 @@ class LargeFileTransfer:
         header_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
-                prefix="hf-pull-hdr-",
-                suffix=".hdr",
+                prefix=f"{staged.name}{_HEADER_INFIX}",
+                suffix=_HEADER_SUFFIX,
                 dir=str(staged.parent),
                 delete=False,
             ) as hdr:
@@ -489,3 +530,185 @@ class LargeFileTransfer:
             path.unlink(missing_ok=True)
         except OSError:
             logger.debug("could not remove temporary path %s", path, exc_info=True)
+
+    def _worker_command(
+        self,
+        *,
+        url: str,
+        destination: Path,
+        expected_size: int | None,
+    ) -> list[str]:
+        argv = [
+            sys.executable,
+            "-m",
+            "hf_pull.infrastructure.large_file_transfer",
+            "--url",
+            url,
+            "--destination",
+            str(destination),
+        ]
+        if expected_size is not None:
+            argv.extend(["--expected-size", str(int(expected_size))])
+        if self._curl_path:
+            argv.extend(["--curl-path", self._curl_path])
+        return argv
+
+    def start(
+        self,
+        *,
+        url: str,
+        destination: Path,
+        expected_size: int | None = None,
+        token: str | None = None,
+    ) -> LargeFileTransferHandle:
+        """Start one isolated curl transfer worker and return its handle.
+
+        Fails fast with :class:`CurlUnavailableError` when curl is missing,
+        so no worker is started. The completed file is left at
+        ``destination``.
+        """
+        self._resolve_curl()
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+
+        child_env = os.environ.copy()
+        auth_token = token if token is not None else self._token
+        if auth_token:
+            child_env["HF_TOKEN"] = auth_token
+
+        stderr_file = tempfile.TemporaryFile()
+        process = subprocess.Popen(
+            self._worker_command(
+                url=url, destination=destination, expected_size=expected_size
+            ),
+            env=child_env,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_file,
+            start_new_session=True,
+        )
+        logger.info(
+            "large_file_transfer worker started path=%s pid=%s destination=%s",
+            TRANSFER_PATH,
+            process.pid,
+            destination,
+        )
+        return LargeFileTransferHandle(
+            _process=process,
+            destination=destination,
+            _stderr_file=stderr_file,
+        )
+
+
+@dataclass
+class LargeFileTransferHandle:
+    """Exit/termination handle for one isolated curl transfer worker."""
+
+    _process: subprocess.Popen[bytes]
+    destination: Path
+    _stderr_file: IO[bytes] | None = field(default=None, repr=False)
+
+    @property
+    def staged_path(self) -> Path:
+        """The curl staged file (``destination`` + ``.part``)."""
+        return LargeFileTransfer.staged_path(self.destination)
+
+    def progress_size(self) -> int:
+        """Bytes received so far in this attempt's files.
+
+        A resume writes the range body to a chunk file, then appends it to
+        the staged file. Counting both keeps the total growing through the
+        append, so the hang watch does not see a stall there.
+        """
+        staged = self.staged_path
+        total = _size_or_zero(staged)
+        for chunk in range_temp_paths(staged):
+            if chunk.name.endswith(_CHUNK_SUFFIX):
+                total += _size_or_zero(chunk)
+        if total == 0:
+            total = _size_or_zero(self.destination)
+        return total
+
+    @property
+    def pid(self) -> int | None:
+        return self._process.pid
+
+    @property
+    def returncode(self) -> int | None:
+        return self._process.returncode
+
+    def poll(self) -> int | None:
+        return self._process.poll()
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self._process.wait(timeout=timeout)
+
+    def terminate(self) -> None:
+        """Stop the worker and curl (SIGTERM to the whole process group).
+
+        Signalling the group stops curl even if the worker is slow to run
+        its handler; the worker still removes its temp files on the way out.
+        """
+        if self._process.poll() is not None:
+            return
+        try:
+            os.killpg(self._process.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            self._process.terminate()
+
+    def kill(self) -> None:
+        """Force-kill the worker and curl (the whole process group)."""
+        if self._process.poll() is not None:
+            return
+        try:
+            os.killpg(self._process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            self._process.kill()
+
+    def stderr_text(self) -> str:
+        if self._stderr_file is None:
+            return ""
+        try:
+            self._stderr_file.flush()
+            self._stderr_file.seek(0)
+            return self._stderr_file.read().decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            return ""
+
+
+def _exit_on_sigterm(signum: int, _frame: object) -> None:
+    # SystemExit unwinds subprocess.run (which kills curl) and the
+    # finally blocks that delete the token config and range chunk.
+    raise SystemExit(128 + signum)
+
+
+def worker_main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry for the isolated curl transfer worker process."""
+    parser = argparse.ArgumentParser(
+        prog="hf_pull.infrastructure.large_file_transfer",
+        description="Download one oversized Hub file with curl range requests",
+    )
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--destination", required=True, type=Path)
+    parser.add_argument("--expected-size", type=int, default=None)
+    parser.add_argument("--curl-path", default=None)
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    try:
+        LargeFileTransfer(curl_path=args.curl_path).transfer(
+            url=args.url,
+            destination=args.destination,
+            expected_size=args.expected_size,
+        )
+    except Exception as exc:  # noqa: BLE001 — worker must map all failures to exit status
+        print(f"large file transfer failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main() -> None:
+    raise SystemExit(worker_main())
+
+
+if __name__ == "__main__":
+    main()

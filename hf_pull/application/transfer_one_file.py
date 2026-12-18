@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,6 +207,25 @@ def _start_default_worker(
             token=token,
         )
 
+    if normalized in {"large_file", "curl-range", "curl_range"}:
+        from hf_pull.infrastructure.hub_client import build_resolve_url
+        from hf_pull.infrastructure.http_transfer import require_immutable_commit
+        from hf_pull.infrastructure.large_file_transfer import LargeFileTransfer
+
+        url = kwargs.get("url") or build_resolve_url(
+            repo_id,
+            relative_path,
+            revision=require_immutable_commit(revision),
+            endpoint=os.environ.get("HF_ENDPOINT") or None,
+        )
+        expected_size = kwargs.get("expected_size")
+        return LargeFileTransfer().start(
+            url=str(url),
+            destination=destination,
+            expected_size=int(expected_size) if expected_size is not None else None,
+            token=token,
+        )
+
     raise TypeError(
         f"No default startable worker for transfer_path={transfer_path!r}; "
         "pass worker= or start_worker= for large-file / custom adapters"
@@ -227,8 +247,11 @@ def transfer_one_file(
     A worker that exits first is reported as an exit (complete or failed),
     never as a hang.
 
-    Inject ``worker`` or ``start_worker`` for tests and large-file adapters.
-    ``http`` defaults to :class:`~hf_pull.infrastructure.http_transfer.HttpTransfer`.start.
+    Inject ``worker`` or ``start_worker`` for tests and custom adapters.
+    ``http`` defaults to :class:`~hf_pull.infrastructure.http_transfer.HttpTransfer`.start;
+    ``large_file`` defaults to
+    :class:`~hf_pull.infrastructure.large_file_transfer.LargeFileTransfer`.start
+    (curl range requests against the revision-pinned resolve URL).
 
     By default hung/failed attempts raise :class:`TransferHungError` /
     :class:`TransferWorkerFailedError` (retryable). Pass ``return_result=True``
@@ -294,6 +317,9 @@ def transfer_one_file(
             )
 
     progress_path = _resolve_progress_path(worker, destination)
+    worker_progress = getattr(worker, "progress_size", None)
+    if size_of is None and callable(worker_progress):
+        size_of = lambda _path: int(worker_progress())  # noqa: E731
 
     def request_terminate() -> None:
         worker.terminate()

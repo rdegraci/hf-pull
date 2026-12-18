@@ -269,13 +269,13 @@ def test_transfer_start_worker_injection(tmp_path: Path) -> None:
     assert started["expected_size"] == 2
 
 
-def test_transfer_large_file_requires_worker_without_default(
+def test_transfer_unknown_path_requires_worker_without_default(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(TypeError, match="startable worker"):
         transfer_one_file(
             repo_id="org/model",
             relative_path="big.bin",
-            transfer_path="large_file",
+            transfer_path="aria2c",
             destination=tmp_path / "big.bin.part",
         )

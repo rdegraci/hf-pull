@@ -7,6 +7,7 @@ name = "hf-pull"
 version = "0.1.0"
 description = "focused localhost tool whose sole purpose is reliable acquisition of large files"
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
   "python-dotenv>=1.0",
