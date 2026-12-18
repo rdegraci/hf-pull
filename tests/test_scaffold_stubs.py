@@ -73,8 +73,8 @@ def test_domain_types_and_policy_stubs():
     assert FileStatus.COMPLETE.value == "complete"
     with pytest.raises(NotImplementedError):
         PathPolicy().select_path(1)
-    with pytest.raises(NotImplementedError):
-        HangDetector(60.0).is_hung([])
+    # HangDetector is implemented: empty samples are not hung.
+    assert HangDetector(60.0).is_hung([]) is False
     # Verification is implemented: missing path fails size check (no raise).
     assert Verification().verify(Path("/tmp/a.bin"), expected_size=1) is False
 
@@ -145,10 +145,25 @@ def test_application_functions_are_callables_and_raise():
     with pytest.raises(TypeError):
         get_model_detail.get_model_detail("org/model")
 
+    # transfer_one_file / watch_for_hang are implemented (inject worker / clock).
+    assert callable(transfer_one_file.transfer_one_file)
+    assert callable(watch_for_hang.watch_for_hang)
+    with pytest.raises(TypeError, match="destination is required"):
+        transfer_one_file.transfer_one_file(
+            repo_id="org/model",
+            relative_path="a.bin",
+            transfer_path="http",
+        )
+    exited = watch_for_hang.watch_for_hang(
+        path=Path("/tmp/a.bin"),
+        poll_worker=lambda: 0,
+        stall_interval_seconds=60.0,
+    )
+    assert exited.hung is False
+    assert exited.exit_code == 0
+
     modules = [
         select_transfer_path.select_transfer_path,
-        transfer_one_file.transfer_one_file,
-        watch_for_hang.watch_for_hang,
         verify_file.verify_file,
     ]
     for fn in modules:
@@ -158,15 +173,7 @@ def test_application_functions_are_callables_and_raise():
             assert fn(path=Path("/tmp/a.bin"), expected_size=1) is False
             continue
         with pytest.raises(NotImplementedError):
-            if fn is transfer_one_file.transfer_one_file:
-                fn(
-                    repo_id="org/model",
-                    relative_path="a.bin",
-                    transfer_path="http",
-                )
-            elif fn is watch_for_hang.watch_for_hang:
-                fn(path=Path("/tmp/a.bin"))
-            elif fn is select_transfer_path.select_transfer_path:
+            if fn is select_transfer_path.select_transfer_path:
                 fn(1)
             else:
                 fn("org/model")
