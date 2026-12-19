@@ -74,6 +74,67 @@ def reset_verify_states() -> None:
         _live.clear()
 
 
+VERIFY_STALL_SECONDS = 120.0
+STALL_CHECK_SECONDS = 10.0
+
+
+class StallWatch:
+    """Warn once when a running Verify reads no bytes for ``stall_seconds``.
+
+    A read from a dropped network drive can block for many minutes with no
+    error; this makes that visible in the log. Logs again when bytes resume.
+    """
+
+    def __init__(
+        self,
+        progress: VerifyProgress,
+        *,
+        stall_seconds: float | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._progress = progress
+        self._stall_seconds = (
+            VERIFY_STALL_SECONDS if stall_seconds is None else float(stall_seconds)
+        )
+        self._monotonic = monotonic
+        with _live_lock:
+            self._last_bytes = progress.done_bytes
+        self._last_change = monotonic()
+        self._stalled = False
+
+    def check(self) -> None:
+        with _live_lock:
+            done = self._progress.done_bytes
+            reading = sorted(self._progress.file_bytes)
+        now = self._monotonic()
+        idle = now - self._last_change
+        if done != self._last_bytes:
+            if self._stalled:
+                _log.warning(
+                    "verify resumed repo=%s after %.0f s without progress",
+                    self._progress.repo_id,
+                    idle,
+                )
+            self._last_bytes = done
+            self._last_change = now
+            self._stalled = False
+            return
+        if not self._stalled and idle >= self._stall_seconds:
+            self._stalled = True
+            _log.warning(
+                "verify stalled repo=%s file=%s no progress for %.0f s; "
+                "the drive may be disconnected",
+                self._progress.repo_id,
+                ",".join(reading) or "-",
+                idle,
+            )
+
+    def run(self, stop: threading.Event, interval: float | None = None) -> None:
+        wait = STALL_CHECK_SECONDS if interval is None else float(interval)
+        while not stop.wait(wait):
+            self.check()
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -244,6 +305,13 @@ def verify_model(
 
     def _run() -> None:
         started = time.monotonic()
+        stop_watch = threading.Event()
+        threading.Thread(
+            target=StallWatch(progress).run,
+            args=(stop_watch,),
+            name=f"hf-pull-verify-stall:{normalized}",
+            daemon=True,
+        ).start()
         try:
             _hash_files(
                 repo_id=normalized,
@@ -264,6 +332,7 @@ def verify_model(
             record["error"] = str(exc)
             _log.exception("verify failed repo=%s", normalized)
         finally:
+            stop_watch.set()
             record["finished_at"] = _now_iso()
             try:
                 store.save_verify_record(normalized, record)

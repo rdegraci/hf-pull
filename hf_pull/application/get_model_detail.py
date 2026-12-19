@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import stat
+import threading
+from pathlib import Path
 from typing import Any, Callable
 
 from hf_pull.application.create_model import default_transfer_claims
@@ -11,9 +15,11 @@ from hf_pull.application.inventory_repo import (
 from hf_pull.application.list_models import (
     format_size_gb,
     model_activity,
+    model_usage,
     size_label_for,
 )
 from hf_pull.application.reconcile_model import (
+    _as_repo_file,
     reconcile_model as default_reconcile_model,
 )
 from hf_pull.application.run_model_download import (
@@ -134,6 +140,45 @@ def _file_rows_from_reconciled(
     return files
 
 
+_items_lock = threading.Lock()
+_verify_items: dict[tuple[str, str], list[WorkItem]] = {}
+
+
+def reset_verify_items() -> None:
+    """Forget per-file rows remembered during Verify (tests / restart)."""
+    with _items_lock:
+        _verify_items.clear()
+
+
+def _items_from_sizes(store: Any, repo_id: str, hub_files: list[Any]) -> list[WorkItem]:
+    """Classify files from one ``lstat`` each instead of a full reconcile.
+
+    Used while Verify runs: a full reconcile makes thousands of metadata
+    calls, which on a network drive queue behind Verify's reads. A file of
+    the expected size is shown complete; the Verify column has the hash result.
+    """
+    model_dir = Path(store.model_dir(repo_id))
+    items: list[WorkItem] = []
+    for entry in hub_files:
+        repo_file = _as_repo_file(entry)
+        relative = Path(repo_file.path)
+        try:
+            if relative.is_absolute() or ".." in relative.parts:
+                raise FileNotFoundError(repo_file.path)
+            info = os.lstat(model_dir / relative)
+        except OSError:
+            items.append(WorkItem(file=repo_file, status=FileStatus.MISSING, local_size=0))
+            continue
+        size = int(info.st_size) if stat.S_ISREG(info.st_mode) else 0
+        status = (
+            FileStatus.COMPLETE
+            if size == int(repo_file.expected_size)
+            else FileStatus.INCOMPLETE
+        )
+        items.append(WorkItem(file=repo_file, status=status, local_size=size))
+    return items
+
+
 def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
     """Return model details and per-file path, expected size, classification,
     selected transfer path, progress, and retry count.
@@ -155,8 +200,21 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
     inventory_fn = inventory if inventory is not None else default_inventory_repo
     reconcile_fn = reconcile if reconcile is not None else default_reconcile_model
 
-    hub_files = inventory_fn(normalized, **kwargs)
-    reconciled = reconcile_fn(normalized, hub_files, store=store, **kwargs)
+    activity = model_activity(normalized, claims=claims)
+    key = (str(getattr(store, "dest_dir", "")), normalized)
+    if activity == ClaimKind.VERIFY.value:
+        with _items_lock:
+            reconciled = _verify_items.get(key)
+        if reconciled is None:
+            hub_files = inventory_fn(normalized, **kwargs)
+            reconciled = _items_from_sizes(store, normalized, hub_files)
+            with _items_lock:
+                _verify_items[key] = reconciled
+    else:
+        with _items_lock:
+            _verify_items.pop(key, None)
+        hub_files = inventory_fn(normalized, **kwargs)
+        reconciled = reconcile_fn(normalized, hub_files, store=store, **kwargs)
     files = _file_rows_from_reconciled(
         normalized,
         reconciled,
@@ -168,10 +226,9 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
     for row in files:
         row["verify_label"] = verify["files"].get(row["path"], "")
 
-    size_bytes = int(store.local_size(normalized))
     active = _model_is_active(normalized, claims=claims)
     state = get_download_state(normalized, store=store)
-    activity = model_activity(normalized, claims=claims)
+    size_bytes, _ = model_usage(store, normalized, activity=activity)
     return {
         "repo_id": normalized,
         "size_bytes": size_bytes,

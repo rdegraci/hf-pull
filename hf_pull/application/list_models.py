@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from hf_pull.application.create_model import default_transfer_claims
@@ -73,6 +74,40 @@ def verify_estimate_label(size_bytes: int, *, network: bool) -> str:
 
 QUEUED = "queued"
 
+_usage_lock = threading.Lock()
+_usage_cache: dict[tuple[str, str], tuple[int, int]] = {}
+
+
+def reset_usage_cache() -> None:
+    """Forget remembered folder sizes (tests / simulate process restart)."""
+    with _usage_lock:
+        _usage_cache.clear()
+
+
+def model_usage(store: Any, repo_id: str, *, activity: str) -> tuple[int, int]:
+    """Return ``(bytes, file_count)`` on disk for ``repo_id``.
+
+    Walking a model folder on a network drive takes seconds per call, and
+    far longer while Verify is streaming a file from the same drive. Verify
+    never changes file sizes, so during Verify the last measured size is
+    reused instead of walking the folder on every status poll.
+    """
+    key = (str(getattr(store, "dest_dir", "")), repo_id)
+    if activity == ClaimKind.VERIFY.value:
+        with _usage_lock:
+            cached = _usage_cache.get(key)
+        if cached is not None:
+            return cached
+    usage = getattr(store, "local_usage", None)
+    if callable(usage):
+        size_bytes, file_count = usage(repo_id)
+        value = (int(size_bytes), int(file_count))
+    else:
+        value = (int(store.local_size(repo_id)), 0)
+    with _usage_lock:
+        _usage_cache[key] = value
+    return value
+
 
 def model_activity(
     repo_id: str, *, claims: TransferClaims | None, slot: Any = None
@@ -132,13 +167,11 @@ def list_models(**kwargs: Any) -> list[dict[str, Any]]:
 
     rows: list[dict[str, Any]] = []
     for repo_id in store.list_repo_ids():
-        size_bytes = int(store.local_size(repo_id))
-        file_count = 0
-        usage = getattr(store, "local_usage", None)
-        if with_estimate and callable(usage):
-            file_count = int(usage(repo_id)[1])
         active = _model_is_active(repo_id, claims=claims)
         activity = model_activity(repo_id, claims=claims, slot=slot)
+        size_bytes, file_count = model_usage(store, repo_id, activity=activity)
+        if not with_estimate:
+            file_count = 0
         state = get_download_state(repo_id, store=store)
         row: dict[str, Any] = {
             "repo_id": repo_id,

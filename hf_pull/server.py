@@ -7,6 +7,7 @@ User Interface must not touch persistence directly — go through Application.
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlparse
@@ -41,7 +42,10 @@ from hf_pull.application.verify_model import verify_model as app_verify_model
 from hf_pull.application.update_settings import (
     update_settings as app_update_settings,
 )
-from hf_pull.infrastructure.download_store import DownloadStore
+from hf_pull.infrastructure.download_store import (
+    DownloadFolderUnavailableError,
+    DownloadStore,
+)
 from hf_pull.paths import ensure_app_dir, load_operator_config
 
 _log = logging.getLogger(__name__)
@@ -49,9 +53,57 @@ _log = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 
 
+class _FolderAvailability:
+    """Log once when the download folder goes away and once when it returns."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._unavailable = False
+
+    def mark_unavailable(self, exc: OSError) -> None:
+        with self._lock:
+            if self._unavailable:
+                return
+            self._unavailable = True
+        _log.warning("download folder unavailable: %s", exc)
+
+    def mark_available(self, folder: Path) -> None:
+        with self._lock:
+            if not self._unavailable:
+                return
+            self._unavailable = False
+        _log.warning("download folder available again: %s", folder)
+
+
+_folder_availability = _FolderAvailability()
+
+
 def _default_store() -> DownloadStore:
     config = load_operator_config()
-    return DownloadStore(config.dest_dir)
+    try:
+        store = DownloadStore(config.dest_dir)
+    except OSError as exc:
+        _folder_availability.mark_unavailable(exc)
+        raise StoreUnavailableError(Path(config.dest_dir), exc) from exc
+    _folder_availability.mark_available(store.dest_dir)
+    return store
+
+
+class StoreUnavailableError(OSError):
+    """The configured download folder cannot be opened for this request."""
+
+    def __init__(self, folder: Path, cause: OSError) -> None:
+        if isinstance(cause, DownloadFolderUnavailableError):
+            message = str(cause)
+        else:
+            reason = cause.strerror or str(cause)
+            message = (
+                f"Download folder not available: {folder} ({reason}). "
+                "Reconnect the drive or fix the folder in Settings."
+            )
+        super().__init__(message)
+        self.folder = folder
+        self.message = message
 
 
 def _same_origin(request: Request) -> bool:
@@ -139,6 +191,20 @@ def create_app(
         StaticFiles(directory=str(WEB_ROOT / "static")),
         name="static",
     )
+
+    @app.exception_handler(StoreUnavailableError)
+    def _store_unavailable(request: Request, exc: StoreUnavailableError) -> Response:
+        if request.url.path.startswith("/api/"):
+            return JSONResponse(
+                {"error": exc.message, "folder": str(exc.folder)},
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return templates.TemplateResponse(
+            request,
+            "folder_unavailable.html",
+            {"message": exc.message, "folder": str(exc.folder)},
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
     def _store() -> Any:
         return store if store is not None else _default_store()
@@ -231,8 +297,9 @@ def create_app(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="repo_id is required",
             )
+        kwargs = _command_kwargs()
         try:
-            app_create_model(normalized, **_command_kwargs())
+            app_create_model(normalized, **kwargs)
         except TransferClaimError as exc:
             return _error_redirect("/", str(exc))
         except OSError as exc:
@@ -254,9 +321,20 @@ def create_app(
     ) -> Response:
         _require_same_origin(request)
         action_name = action.strip().lower()
-        kwargs = _command_kwargs()
         # Update/Delete live on the model library rows; always return there.
         stay_path = "/"
+
+        if action_name == "cancel":
+            try:
+                _claims().request_cancel(repo_id.strip())
+            except NothingToCancelError as exc:
+                return _error_redirect(stay_path, str(exc), title="Nothing to cancel")
+            return RedirectResponse(
+                url=stay_path,
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+
+        kwargs = _command_kwargs()
 
         if action_name == "update":
             try:
@@ -288,16 +366,6 @@ def create_app(
                 return _error_redirect(
                     stay_path, f"Cannot start verify: {exc}", title="Verify error"
                 )
-            return RedirectResponse(
-                url=stay_path,
-                status_code=status.HTTP_303_SEE_OTHER,
-            )
-
-        if action_name == "cancel":
-            try:
-                kwargs["claims"].request_cancel(repo_id.strip())
-            except NothingToCancelError as exc:
-                return _error_redirect(stay_path, str(exc), title="Nothing to cancel")
             return RedirectResponse(
                 url=stay_path,
                 status_code=status.HTTP_303_SEE_OTHER,

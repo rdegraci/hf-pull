@@ -146,14 +146,14 @@ def test_list_models_reads_persistent_rows_and_on_disk_size(
     )
     (store.model_dir("org/alpha") / "a.bin").write_bytes(b"hello")
 
-    real_local_size = store.local_size
+    real_local_usage = store.local_usage
 
-    def sized_local_size(repo_id: str) -> int:
+    def sized_local_usage(repo_id: str) -> tuple[int, int]:
         if repo_id == "org/alpha":
-            return 1_500_000_000
-        return real_local_size(repo_id)
+            return 1_500_000_000, 1
+        return real_local_usage(repo_id)
 
-    monkeypatch.setattr(store, "local_size", sized_local_size)
+    monkeypatch.setattr(store, "local_usage", sized_local_usage)
 
     rows = list_models(store=store, claims=claims)
     assert [row["repo_id"] for row in rows] == ["org/alpha", "org/beta"]
@@ -429,7 +429,7 @@ def test_server_renders_list_and_detail_from_temp_store(
         inventory=_inventory_mixed,
     )
     (store.model_dir("org/page") / "blob.bin").write_bytes(b"hello-page")
-    monkeypatch.setattr(store, "local_size", lambda repo_id: 2_000_000_000)
+    monkeypatch.setattr(store, "local_usage", lambda repo_id: (2_000_000_000, 1))
 
     with TestClient(
         create_app(

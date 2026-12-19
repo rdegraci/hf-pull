@@ -258,6 +258,12 @@ a new session log, so a run that spans a restart is split across two files;
   `percent=1.234 done=6.298 GB / 510.311 GB rate=19.0 MB/s`
 - `verify finished … state=… verified=… failed=… missing=… unchecked=…
   elapsed_s=…`
+- `verify stalled … file=… no progress for 120 s` (WARNING) when Verify reads
+  no bytes for two minutes, usually because the drive dropped; `verify
+  resumed …` follows if reading starts again
+- `download folder unavailable: …` (WARNING) once when the download folder's
+  drive goes missing, and `download folder available again: …` once when it
+  comes back
 
 A fully successful Verify ends with
 `state=done … failed=0 missing=0 unchecked=0`.
@@ -317,6 +323,29 @@ Fix:
 
 2. Restart the daemon: `hf-pull daemon restart`.
 3. Click Create or Update again. If macOS asks, allow access.
+
+### Download folder not available (drive disconnected)
+
+Symptom: the library page shows **Download folder not available** and asks
+you to reconnect the drive. `GET /api/status` returns HTTP 503 with an
+`error` field. `daemon.log` has one `download folder unavailable` warning.
+A Verify that was running may end with `state=error` and some files
+`unchecked`, or log `verify stalled` first.
+
+Cause: the volume under `/Volumes/<name>` that holds the download folder is
+not mounted, for example after a network drive or Wi-Fi drop. hf-pull never
+creates folders under an unmounted `/Volumes/<name>`, so nothing is written
+to the internal disk by mistake.
+
+Fix:
+
+1. Reconnect the drive in Finder (Go → Connect to Server).
+2. Reload the page. `daemon.log` logs `download folder available again`.
+3. Click Verify or Update again. Verify skips files that already passed and
+   checks the rest; downloads resume from their partial files.
+
+Cancel still works while the drive is missing. Settings and Logs pages stay
+available, so you can point the download folder somewhere else.
 
 ### Other problems
 

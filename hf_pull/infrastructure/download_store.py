@@ -29,6 +29,39 @@ class PathEscapeError(ValueError):
     """Raised when a relative path escapes the model folder or uses a symlink."""
 
 
+class DownloadFolderUnavailableError(OSError):
+    """Raised when the download folder sits on a drive that is not mounted."""
+
+    def __init__(self, folder: Path, volume: Path) -> None:
+        super().__init__(
+            f"Download folder not available: {volume} is not mounted. "
+            f"Reconnect the drive that holds {folder}."
+        )
+        self.folder = folder
+        self.volume = volume
+
+
+def unmounted_volume(path: Path | str) -> Path | None:
+    """Return ``/Volumes/<name>`` when ``path`` lives there and it is not mounted.
+
+    macOS can leave an empty ``/Volumes/<name>`` folder behind after a network
+    drive drops; creating folders inside it would write to the internal disk.
+    """
+    parts = Path(path).parts
+    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "Volumes":
+        volume = Path("/", "Volumes", parts[2])
+        if not os.path.ismount(volume):
+            return volume
+    return None
+
+
+def require_mounted(path: Path | str) -> None:
+    """Raise DownloadFolderUnavailableError when ``path`` is on a missing drive."""
+    volume = unmounted_volume(path)
+    if volume is not None:
+        raise DownloadFolderUnavailableError(Path(path), volume)
+
+
 class DownloadStore:
     """Manage persistent model library records and per-model folders under the
     operator-selected download.dest_dir, defaulting to <appdir>/downloads when
@@ -38,6 +71,7 @@ class DownloadStore:
 
     def __init__(self, dest_dir: Path | str) -> None:
         self.dest_dir = Path(dest_dir).expanduser().resolve()
+        require_mounted(self.dest_dir)
         self.dest_dir.mkdir(parents=True, exist_ok=True)
 
     def _library_path(self) -> Path:
@@ -63,6 +97,7 @@ class DownloadStore:
 
     @staticmethod
     def _atomic_write_json(path: Path, payload: Any) -> None:
+        require_mounted(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
         text = json.dumps(payload, indent=2, sort_keys=False) + "\n"
@@ -262,6 +297,7 @@ class DownloadStore:
             self._save_library(ids)
         local_dir = self.model_dir(normalized)
         self._assert_model_dir_safe(local_dir)
+        require_mounted(local_dir)
         local_dir.mkdir(parents=True, exist_ok=True)
         repo = self._load_record(normalized)
         if not self._record_path(normalized).is_file():
@@ -275,6 +311,7 @@ class DownloadStore:
             raise KeyError(f"No library row for {normalized!r}")
         local_dir = self.model_dir(normalized)
         self._assert_model_dir_safe(local_dir)
+        require_mounted(local_dir)
         local_dir.mkdir(parents=True, exist_ok=True)
         payload = self._record_payload(
             ModelRepo(
@@ -384,6 +421,7 @@ class DownloadStore:
         """
         root = self.model_dir(repo_id)
         self._assert_model_dir_safe(root)
+        require_mounted(root)
         root.mkdir(parents=True, exist_ok=True)
         path = root / SHA256SUMS_FILENAME
         tmp = path.with_suffix(path.suffix + ".tmp")

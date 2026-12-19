@@ -1,10 +1,11 @@
 from fastapi.testclient import TestClient
 
+from hf_pull.infrastructure.download_store import DownloadStore
 from hf_pull.server import create_app
 
 
-def test_index_ok():
-    with TestClient(create_app()) as client:
+def test_index_ok(tmp_path):
+    with TestClient(create_app(store=DownloadStore(tmp_path))) as client:
         response = client.get("/")
     assert response.status_code == 200
     assert "hf-pull" in response.text

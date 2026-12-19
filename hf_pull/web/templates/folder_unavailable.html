@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}hf-pull — Download folder not available{% endblock %}
+{% block body %}
+  {# FolderUnavailablePage: shown instead of the library while the download folder's drive is missing. #}
+  <main class="container py-4">
+    <h1 class="h3">Download folder not available</h1>
+    <div class="alert alert-warning" role="alert" id="folder-unavailable-message">
+      {{ message }}
+    </div>
+    <p class="text-secondary">
+      Download folder: <code id="folder-unavailable-path">{{ folder }}</code>
+    </p>
+    <p>
+      If the folder is on a network drive, reconnect it in Finder
+      (Go &rarr; Connect to Server), then reload this page. Running Verify or
+      download work stops when the drive drops; click Verify or Update again
+      after it is back and the work continues where it left off.
+    </p>
+    <p class="mb-0">
+      <a class="btn btn-primary" href="/" id="folder-unavailable-reload">Reload</a>
+      <a class="btn btn-outline-secondary" href="/settings">Settings</a>
+      <a class="btn btn-outline-secondary" href="/logs">Logs</a>
+    </p>
+  </main>
+{% endblock %}
