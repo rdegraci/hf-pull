@@ -7,6 +7,7 @@ from typing import Any
 
 from hf_pull.application.create_model import default_transfer_claims
 from hf_pull.application.download_slot import default_download_slot
+from hf_pull.application.inventory_repo import include_patterns
 from hf_pull.application.run_model_download import (
     get_download_state,
     is_download_active,
@@ -186,6 +187,7 @@ def list_models(**kwargs: Any) -> list[dict[str, Any]]:
             "activity": activity,
             "verify_label": verify_status(repo_id, store=store)["label"],
             "file_count": file_count,
+            "include": include_patterns(store, repo_id),
         }
         if with_estimate:
             row["verify_estimate"] = verify_estimate_label(size_bytes, network=network)

@@ -289,6 +289,7 @@ def create_app(
     def create_model_form(
         request: Request,
         repo_id: str = Form(...),
+        include: str = Form(""),
     ) -> Response:
         _require_same_origin(request)
         normalized = repo_id.strip()
@@ -299,7 +300,7 @@ def create_app(
             )
         kwargs = _command_kwargs()
         try:
-            app_create_model(normalized, **kwargs)
+            app_create_model(normalized, include=include, **kwargs)
         except TransferClaimError as exc:
             return _error_redirect("/", str(exc))
         except OSError as exc:

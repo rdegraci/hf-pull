@@ -21,6 +21,7 @@ from hf_pull.application.progress_format import (  # noqa: F401 — re-exported
 from hf_pull.application.create_model import default_transfer_claims
 from hf_pull.application.inventory_repo import (
     inventory_repo as default_inventory_repo,
+    model_inventory,
 )
 from hf_pull.application.transfer_claims import (
     ModelNotFoundError,
@@ -233,7 +234,10 @@ def verify_model(
         if not store.has_model(normalized):
             raise ModelNotFoundError(f"No library row for {normalized!r}")
         cancel_event = coordinator.cancel_event(normalized) or threading.Event()
-        hub_files = [_as_repo_file(entry) for entry in inventory_fn(normalized, **kwargs)]
+        hub_files = [
+            _as_repo_file(entry)
+            for entry in model_inventory(inventory_fn, normalized, store=store, **kwargs)
+        ]
         model_dir = Path(store.model_dir(normalized))
 
         sums = []

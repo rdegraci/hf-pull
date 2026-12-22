@@ -12,6 +12,7 @@ from typing import Any, Callable, Sequence
 from hf_pull.application.build_work_queue import (
     build_work_queue as default_build_work_queue,
 )
+from hf_pull.application.inventory_repo import model_inventory
 from hf_pull.application.progress_format import ProgressLogTimer, progress_fields
 from hf_pull.application.select_transfer_path import (
     select_path_kwargs,
@@ -361,7 +362,7 @@ def _resolve_queue(
             "are provided"
         )
 
-    hub_files = inventory(repo_id, **kwargs)
+    hub_files = model_inventory(inventory, repo_id, store=store, **kwargs)
     reconciled = reconcile(repo_id, hub_files, store=store, **kwargs)
     return build_queue(reconciled)
 

@@ -228,6 +228,7 @@ class DownloadStore:
         record_path = self._record_path(normalized)
         inventory: tuple[RepoFile, ...] = ()
         outcomes: dict[str, FileOutcome] = {}
+        include: tuple[str, ...] = ()
         if record_path.is_file() and not record_path.is_symlink():
             try:
                 raw = json.loads(record_path.read_text(encoding="utf-8"))
@@ -256,16 +257,23 @@ class DownloadStore:
                         except (TypeError, ValueError):
                             continue
                         outcomes[outcome.path] = outcome
+                inc_raw = raw.get("include", [])
+                if isinstance(inc_raw, list):
+                    include = tuple(
+                        str(item) for item in inc_raw if isinstance(item, str) and item
+                    )
         return ModelRepo(
             repo_id=normalized,
             local_dir=local_dir,
             inventory=inventory,
             file_outcomes=outcomes,
+            include=include,
         )
 
     def _record_payload(self, repo: ModelRepo) -> dict[str, Any]:
         return {
             "repo_id": repo.repo_id,
+            "include": list(repo.include),
             "inventory": [self._repo_file_to_dict(item) for item in repo.inventory],
             "file_outcomes": {
                 path: outcome.to_dict()
@@ -319,10 +327,16 @@ class DownloadStore:
                 local_dir=local_dir,
                 inventory=tuple(repo.inventory),
                 file_outcomes=dict(repo.file_outcomes),
+                include=tuple(repo.include),
             )
         )
         self._atomic_write_json(self._record_path(normalized), payload)
         return self._load_record(normalized)
+
+    def update_include(self, repo_id: str, include: Sequence[str]) -> ModelRepo:
+        """Atomically replace the include patterns for ``repo_id``."""
+        repo = self.get_model(repo_id)
+        return self.save_model_record(repo.with_include(include))
 
     def update_inventory(
         self, repo_id: str, inventory: Sequence[RepoFile]

@@ -102,6 +102,16 @@ appears at once and the download runs in the background. Creating a model
 that is already in the list works like Update and resumes from what is on
 disk.
 
+The optional **Only these files** field limits the model to matching Hub
+files, for example one quantization of a GGUF repo. Separate patterns with
+commas. A word without `*` or `?` matches any file path that contains it,
+so `Q8_0` selects `Model-Q8_0.gguf` and every file in a `Q8_0/` folder.
+Matching ignores case, and `*` also matches `/`. Add `*.json` or `*.md` if
+you want the config and README too. Update, Verify, and the detail view
+use the same patterns, and the model row shows them as `Only: …`. Leave
+the field empty for the whole repo. Creating the model again replaces its
+patterns; files already on disk that no longer match are left in place.
+
 ### Downloads
 
 - Only one model downloads at a time. A Create or Update for another model

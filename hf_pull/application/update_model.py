@@ -19,6 +19,7 @@ from hf_pull.application.download_slot import (
 )
 from hf_pull.application.inventory_repo import (
     inventory_repo as default_inventory_repo,
+    model_inventory,
 )
 from hf_pull.application.reconcile_model import (
     reconcile_model as default_reconcile_model,
@@ -82,7 +83,7 @@ def update_model(
     try:
         if not store.has_model(normalized):
             raise ModelNotFoundError(f"No library row for {normalized!r}")
-        hub_files = inventory_fn(normalized, **kwargs)
+        hub_files = model_inventory(inventory_fn, normalized, store=store, **kwargs)
         reconciled = reconcile_fn(
             normalized, hub_files, store=store, **kwargs
         )

@@ -66,12 +66,15 @@ class ModelRepo:
     ``inventory`` is the last Hub file list persisted for this model.
     ``file_outcomes`` maps repository-relative paths to the last known
     per-file transfer outcomes so a fresh store can reopen the same record.
+    ``include`` holds optional file patterns (see ``file_filter``); empty
+    means the whole repository.
     """
 
     repo_id: str
     local_dir: Path
     inventory: tuple[RepoFile, ...] = ()
     file_outcomes: Mapping[str, FileOutcome] = field(default_factory=dict)
+    include: tuple[str, ...] = ()
 
     def outcome_for(self, relative_path: str) -> FileOutcome | None:
         """Return the durable outcome for ``relative_path``, if any."""
@@ -84,6 +87,7 @@ class ModelRepo:
             local_dir=self.local_dir,
             inventory=tuple(inventory),
             file_outcomes=dict(self.file_outcomes),
+            include=self.include,
         )
 
     def with_file_outcome(self, outcome: FileOutcome) -> ModelRepo:
@@ -95,6 +99,7 @@ class ModelRepo:
             local_dir=self.local_dir,
             inventory=self.inventory,
             file_outcomes=outcomes,
+            include=self.include,
         )
 
     def with_file_outcomes(
@@ -106,4 +111,15 @@ class ModelRepo:
             local_dir=self.local_dir,
             inventory=self.inventory,
             file_outcomes=dict(outcomes),
+            include=self.include,
+        )
+
+    def with_include(self, include: Sequence[str]) -> ModelRepo:
+        """Return a copy with replaced include patterns."""
+        return ModelRepo(
+            repo_id=self.repo_id,
+            local_dir=self.local_dir,
+            inventory=self.inventory,
+            file_outcomes=dict(self.file_outcomes),
+            include=tuple(include),
         )

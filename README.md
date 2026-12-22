@@ -100,6 +100,10 @@ Each row in the model list has these buttons:
 Clicking **Create** for a model that is already in the list works like
 Update: it resumes from what is on disk.
 
+To download only part of a repo, such as one GGUF quantization, fill in
+**Only these files** in the Create form, for example `Q8_0` or
+`Q8_0, *.json`. See the [operator guide](docs/OPERATOR-GUIDE.md#create).
+
 The Size column updates every 2 seconds. It shows the on-disk size, adds
 `downloading` during a download, `queued` while waiting for another model, and shows the Verify percent and bytes during
 a Verify.

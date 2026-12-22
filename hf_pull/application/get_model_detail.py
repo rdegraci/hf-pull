@@ -11,6 +11,8 @@ from typing import Any, Callable
 from hf_pull.application.create_model import default_transfer_claims
 from hf_pull.application.inventory_repo import (
     inventory_repo as default_inventory_repo,
+    include_patterns,
+    model_inventory,
 )
 from hf_pull.application.list_models import (
     format_size_gb,
@@ -206,14 +208,14 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
         with _items_lock:
             reconciled = _verify_items.get(key)
         if reconciled is None:
-            hub_files = inventory_fn(normalized, **kwargs)
+            hub_files = model_inventory(inventory_fn, normalized, store=store, **kwargs)
             reconciled = _items_from_sizes(store, normalized, hub_files)
             with _items_lock:
                 _verify_items[key] = reconciled
     else:
         with _items_lock:
             _verify_items.pop(key, None)
-        hub_files = inventory_fn(normalized, **kwargs)
+        hub_files = model_inventory(inventory_fn, normalized, store=store, **kwargs)
         reconciled = reconcile_fn(normalized, hub_files, store=store, **kwargs)
     files = _file_rows_from_reconciled(
         normalized,
@@ -240,5 +242,6 @@ def get_model_detail(repo_id: str, **kwargs: Any) -> dict[str, Any]:
         "blocking_file": None if state is None else state.blocking_file,
         "activity": activity,
         "verify_label": verify["label"],
+        "include": include_patterns(store, normalized),
         "files": files,
     }

@@ -8,6 +8,9 @@
   <h1 class="h3">Model detail</h1>
   {% endif %}
   <p id="model-repo-id" data-repo-id="{{ repo_id }}" class="mb-1">{{ repo_id }}</p>
+  {% if model is defined and model.include %}
+  <p class="model-include text-secondary small mb-1">Only: {{ model.include|join(", ") }}</p>
+  {% endif %}
   <p class="mb-3">
     <span
       data-hf-size

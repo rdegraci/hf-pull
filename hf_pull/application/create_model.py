@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from hf_pull.application.build_work_queue import (
     build_work_queue as default_build_work_queue,
@@ -26,6 +26,7 @@ from hf_pull.application.transfer_claims import (
     OperationCancelledError,
     TransferClaims,
 )
+from hf_pull.domain.file_filter import parse_include
 from hf_pull.domain.model_repo import ModelRepo
 from hf_pull.domain.work_item import WorkItem
 
@@ -58,10 +59,15 @@ def create_model(
     claims: TransferClaims | None = None,
     slot: DownloadSlot | None = None,
     background: bool = True,
+    include: str | Sequence[str] | None = None,
     **kwargs: Any,
 ) -> ModelRepo:
     """Immediately persist a model library row for the Hub repo ID and start
     its download.
+
+    ``include`` (optional) limits the model to Hub files matching those
+    patterns, e.g. ``"Q8_0"`` or ``"*Q8_0*, *.json"``. When given it replaces
+    the saved patterns; an empty value selects the whole repository again.
 
     Acquires the exclusive download claim for the normalized repo ID before
     any store mutation so a concurrent delete claim rejects Create before a
@@ -94,10 +100,13 @@ def create_model(
 
     try:
         repo = store.ensure_model(normalized)
+        if include is not None:
+            repo = store.update_include(repo.repo_id, parse_include(include))
         _log.info(
-            "create persisted library row repo=%s local_dir=%s",
+            "create persisted library row repo=%s local_dir=%s include=%s",
             repo.repo_id,
             repo.local_dir,
+            ",".join(getattr(repo, "include", ())) or "<all>",
         )
     except Exception:
         coordinator.release(normalized)

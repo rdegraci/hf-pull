@@ -37,7 +37,12 @@
       <tbody>
         {% for model in models %}
         <tr data-repo-id="{{ model.repo_id }}">
-          <td class="model-repo-id">{{ model.repo_id }}</td>
+          <td class="model-repo-id">
+            {{ model.repo_id }}
+            {% if model.include %}
+            <div class="model-include text-secondary small">Only: {{ model.include|join(", ") }}</div>
+            {% endif %}
+          </td>
           <td>
             <span
               data-hf-size
@@ -234,6 +239,20 @@
               data-hf-create-focus
             >
             <div class="form-text">Example: <code>deepseek-ai/DeepSeek-V4.1-Flash-1017</code></div>
+            <label for="include" class="form-label mt-3">Only these files (optional)</label>
+            <input
+              type="text"
+              class="form-control"
+              id="include"
+              name="include"
+              autocomplete="off"
+              placeholder="Q8_0"
+            >
+            <div class="form-text">
+              Leave empty for the whole repo. Separate patterns with commas,
+              e.g. <code>Q8_0, *.json</code>. A word without <code>*</code> matches
+              any file path that contains it (case-insensitive).
+            </div>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>

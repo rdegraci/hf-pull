@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from hf_pull.domain.file_filter import select_files
 from hf_pull.domain.repo_file import RepoFile
 from hf_pull.infrastructure.hub_client import HubClient
 
@@ -88,3 +89,46 @@ def inventory_repo(
         total_bytes,
     )
     return results
+
+
+def include_patterns(store: Any, repo_id: str) -> tuple[str, ...]:
+    """Return the model's saved include patterns (empty = whole repository)."""
+    get_model = getattr(store, "get_model", None)
+    if not callable(get_model):
+        return ()
+    try:
+        repo = get_model(repo_id)
+    except KeyError:
+        return ()
+    return tuple(getattr(repo, "include", ()) or ())
+
+
+def model_inventory(
+    inventory: Callable[..., list[Any]],
+    repo_id: str,
+    *,
+    store: Any,
+    **kwargs: Any,
+) -> list[Any]:
+    """Run ``inventory`` and keep only files selected by the model's patterns."""
+    files = list(inventory(repo_id, **kwargs))
+    patterns = include_patterns(store, repo_id)
+    if not patterns:
+        return files
+    selected = select_files(files, patterns)
+    if files and not selected:
+        _log.warning(
+            "include patterns match no Hub files repo=%s include=%s hub_files=%s",
+            repo_id,
+            ",".join(patterns),
+            len(files),
+        )
+    else:
+        _log.info(
+            "include patterns applied repo=%s include=%s selected=%s/%s",
+            repo_id,
+            ",".join(patterns),
+            len(selected),
+            len(files),
+        )
+    return selected
