@@ -474,6 +474,7 @@ def test_cli_daemon_sequence_install_status_stop(tmp_path, monkeypatch, capsys):
         return _ok_result()
 
     monkeypatch.setattr(daemon, "_launchctl", fake_launchctl)
+    monkeypatch.setattr(daemon, "busy_models", lambda: [])
 
     from hf_pull.cli import main
 
