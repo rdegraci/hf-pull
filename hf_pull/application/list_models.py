@@ -143,6 +143,11 @@ def _model_is_active(
     return coordinator.claim_kind(repo_id) is ClaimKind.DOWNLOAD
 
 
+def download_folder(*, store: Any) -> str:
+    """Absolute path of the root folder that holds every model folder."""
+    return str(store.dest_dir)
+
+
 def list_models(**kwargs: Any) -> list[dict[str, Any]]:
     """Return persistent model rows with current on-disk size, active
     download state, current activity, and the last Verify label.

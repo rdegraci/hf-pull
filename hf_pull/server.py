@@ -28,7 +28,10 @@ from hf_pull.application.get_model_detail import (
 )
 from hf_pull.application.get_settings import get_settings as app_get_settings
 from hf_pull.application import list_session_logs as list_session_logs_mod
-from hf_pull.application.list_models import list_models as app_list_models
+from hf_pull.application.list_models import (
+    download_folder as app_download_folder,
+    list_models as app_list_models,
+)
 from hf_pull.application.transfer_claims import (
     DeleteNotConfirmedError,
     ModelBusyError,
@@ -232,13 +235,17 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def model_list_page(request: Request) -> HTMLResponse:
+        library = _store()
         models = app_list_models(
-            store=_store(), claims=_claims(), with_verify_estimate=True
+            store=library, claims=_claims(), with_verify_estimate=True
         )
         return templates.TemplateResponse(
             request,
             "model_list.html",
-            {"models": models},
+            {
+                "models": models,
+                "download_folder": app_download_folder(store=library),
+            },
         )
 
     @app.get("/models/{repo_id:path}", response_class=HTMLResponse)

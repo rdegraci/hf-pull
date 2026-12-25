@@ -14,6 +14,11 @@
       <div>
         <h1 class="h3 mb-1">Model library</h1>
         <p class="text-secondary mb-0">Create and monitor Hub model downloads.</p>
+        {% if download_folder %}
+        <p class="text-secondary small mb-0">
+          Download folder: <code class="user-select-all" data-hf-download-folder>{{ download_folder }}</code>
+        </p>
+        {% endif %}
       </div>
       <button
         type="button"

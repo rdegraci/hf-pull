@@ -446,6 +446,8 @@ def test_server_renders_list_and_detail_from_temp_store(
         assert 'id="create-model-button"' in listing.text
         assert 'id="create-model-modal"' in listing.text
         assert "org/page" in listing.text
+        assert "data-hf-download-folder" in listing.text
+        assert f">{store.dest_dir}</code>" in listing.text
         assert "2.000 GB" in listing.text
         assert " downloading" not in listing.text
         assert "data-hf-size" in listing.text
